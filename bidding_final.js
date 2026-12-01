@@ -3254,6 +3254,7 @@ function isLineConfirmed(lineNbr) {
             '.act{margin-top:10px;}.go{padding:7px 14px;border:none;border-radius:6px;background:#7c3aed;color:#fff;font-weight:bold;cursor:pointer;}' +
             '.empty{padding:20px;color:#9ca3af;font-style:italic;}' +
             '.legend{font-size:12px;color:#9ca3af;margin-top:4px;}' +
+            CREW.backCss() +
             '@media print{body{background:#fff;color:#000}.tabs,.opts,.act{display:none}.card{border:1px solid #999;page-break-inside:avoid}.pane{display:block!important}}';
 
         const script =
@@ -3272,6 +3273,7 @@ function isLineConfirmed(lineNbr) {
 
         const title = 'Swap Matches - Line ' + num(line) + ' ' + line.lineDesc;
         const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>' + css + '</style></head><body>' +
+            '<button class="backtop" onclick="window.close(); setTimeout(function(){ if (!window.closed) alert(\'To go back, close this tab (click the X on this tab at the top of your browser).\'); }, 300);">&#9664; Back to the bid page</button>' +
             '<h1>&#128260; Swap Matches: Line ' + esc(num(line)) + ' (' + esc(line.lineDesc) + ') ' + statusHTML(line) + '</h1>' +
             '<div class="sub">' + bidYear + '-' + (bidYear + 1) + ' bid. Each match shows your line next to theirs on the 12-day pattern, and how both lines look after the swap. ' +
             line.lineDesc + ' lines only match other ' + line.lineDesc + ' lines. The pattern repeats all year: day 1 is Apr 1, Apr 13, Apr 25 and so on.</div>' +
@@ -3463,6 +3465,14 @@ function isLineConfirmed(lineNbr) {
                 '.pbtn{padding:6px 12px;border:none;border-radius:6px;background:#475569;color:#fff;font-weight:bold;cursor:pointer;}' +
                 '@media print{body{background:#fff;color:#000}.bar,.pbtn{display:none}}';
         }
+        // Big "Back" button for pages that open in a new tab: closes this tab, which puts you back where you were
+        var BACK_TO = { main: 'Back to the bid page', grid: 'Back to Who Works With Whom', line: 'Back to the previous page', youredit: 'Back to Your Edit' };
+        function backButton(from) {
+            return '<button id="backTop" class="backtop" title="Close this tab and go back">&#9664; ' + (BACK_TO[from] || 'Back') + '</button>';
+        }
+        function backCss() {
+            return '.backtop{display:inline-block;background:#facc15;color:#111827;border:none;border-radius:8px;padding:9px 18px;font-size:15px;font-weight:bold;cursor:pointer;margin:0 0 10px;box-shadow:0 2px 8px rgba(0,0,0,.4);}.backtop:hover{background:#fde047;}@media print{.backtop{display:none}}';
+        }
         function seg(id) {
             return '<span class="seg" id="' + id + '"><button data-v="ALL" class="on">Both</button><button data-v="SSOM">SSOM</button><button data-v="SOM">SOM</button></span>';
         }
@@ -3494,7 +3504,8 @@ function isLineConfirmed(lineNbr) {
                 '@media print{.search,.back{display:none}}';
             var sorts = '<button data-v="most" class="on">Most together</button><button data-v="least">Least together</button>' +
                 (wi ? '<button data-v="chg">Biggest change</button>' : '') + '<button data-v="line">Line number</button>';
-            return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>' + css + '</style></head><body>' +
+            return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>' + css + backCss() + '</style></head><body>' +
+                backButton(data.from) +
                 (wi ? '<div class="wibanner">&#129514; WHAT-IF: not real, only on your screen. ' + esc(data.wiNote || '') + '</div>' : '') +
                 '<h1>&#128101; ' + (wi ? 'Who Would I Work With' : 'Who I Work With') + ': Line ' + esc(me.num) + ' (' + esc(me.desc) + ')</h1>' +
                 '<div class="sub" id="hdr"></div>' +
@@ -3615,10 +3626,10 @@ function isLineConfirmed(lineNbr) {
             qi.addEventListener('keydown', function (e) { if (e.key === 'Escape') backToEveryone(); });
             qc.addEventListener('click', backToEveryone);
             qi.focus();
-            function openPage(builder, arg) {
+            function openPage(builder, arg, from) {
                 var op = window.opener;
                 if (!op || op.closed || typeof op[builder] !== 'function') { alert('Go back to the main Polish Bid page and open this again. (The main page was closed or moved.)'); return; }
-                var html = op[builder](arg); if (!html) return;
+                var html = builder === 'buildWhoWorksWithWhomHTML' ? op[builder](arg) : op[builder](arg, 'line'); if (!html) return;
                 var w = window.open('', '_blank');
                 if (!w) { alert('Your browser blocked the new tab. Allow pop-ups for this site and try again.'); return; }
                 try { w.opener = op; } catch (x) {}
@@ -3637,7 +3648,11 @@ function isLineConfirmed(lineNbr) {
                 if (row && !was) row.scrollIntoView({ block: 'nearest' });
             });
             var gb = document.getElementById('gridBtn');
-            if (gb) gb.onclick = function () { openPage('buildWhoWorksWithWhomHTML'); };
+            if (gb) gb.onclick = function () { openPage('buildWhoWorksWithWhomHTML', 'line'); };
+            document.getElementById('backTop').onclick = function () {
+                window.close();
+                setTimeout(function () { if (!window.closed) alert('To go back, close this tab (click the X on this tab at the top of your browser).'); }, 300);
+            };
             render();
         }
 
@@ -3663,7 +3678,8 @@ function isLineConfirmed(lineNbr) {
         }
 
         return { OFF: OFF, isOff: isOff, startOf: startOf, pairCore: pairCore, swapOptions: swapOptions, buildSwap: buildSwap,
-            planOverrides: planOverrides, linePageDoc: linePageDoc, lineData: lineData, esc: esc, baseCss: baseCss, seg: seg, runs: runs };
+            planOverrides: planOverrides, linePageDoc: linePageDoc, lineData: lineData, esc: esc, baseCss: baseCss, seg: seg, runs: runs,
+            backButton: backButton, backCss: backCss };
     }
     const CREW = crewLib();
 
@@ -3712,18 +3728,20 @@ function isLineConfirmed(lineNbr) {
     function crewEsc(t) { return CREW.esc(t); }
 
     // ---------- one line (as bid) ----------
-    function buildWhoIWorkWithHTML(lineKey) {
+    function buildWhoIWorkWithHTML(lineKey, from) {
         const C = crewData();
         const mi = C.lines.findIndex(function (l) { return l.key === lineKey; });
         if (mi < 0) return null;
         const bidders = getLineToBidder();
         const L = C.lines.map(function (l) { return { k: l.key, num: l.num, desc: l.desc, by: bidders[l.key] || '' }; });
         const S = C.lines.map(function (l) { return l.start; });
-        return CREW.linePageDoc(CREW.lineData(L, S, S, mi, C.dates, C.holIdx, C.holNames, C.bidYear, false, '', false));
+        const data = CREW.lineData(L, S, S, mi, C.dates, C.holIdx, C.holNames, C.bidYear, false, '', false);
+        data.from = from || 'main';
+        return CREW.linePageDoc(data);
     }
 
     // ---------- everyone vs everyone (+ private what-if panel) ----------
-    function buildWhoWorksWithWhomHTML() {
+    function buildWhoWorksWithWhomHTML(from) {
         const C = crewData();
         const bidders = getLineToBidder();
         const L = C.lines, n = L.length;
@@ -3768,7 +3786,8 @@ function isLineConfirmed(lineNbr) {
             '.witem{display:flex;gap:8px;align-items:center;background:#0f172a;border:1px solid #334155;border-radius:6px;padding:5px 9px;margin:4px 0;font-size:12px;}' +
             '.witem button{background:none;border:none;color:#f87171;font-size:15px;cursor:pointer;margin-left:auto;}' +
             '.wimsg{font-size:12px;color:#fde68a;margin-top:4px;}';
-        return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Who Works With Whom - ' + C.bidYear + '-' + (C.bidYear + 1) + '</title><style>' + css + '</style></head><body>' +
+        return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Who Works With Whom - ' + C.bidYear + '-' + (C.bidYear + 1) + '</title><style>' + css + CREW.backCss() + '</style></head><body>' +
+            CREW.backButton(from === 'line' ? 'line' : 'main') +
             '<div class="wibanner" id="wiBanner" style="display:none"></div>' +
             '<h1>&#128101; Who Works With Whom</h1>' +
             '<div class="sub">' + C.bidYear + '-' + (C.bidYear + 1) + ' bid. Every SSOM and SOM line against every other line. Darker green = more time together; red 0 = never at the same time. Hover a square for details. Click a line name for its own Who I Work With page.</div>' +
@@ -3920,14 +3939,22 @@ function isLineConfirmed(lineNbr) {
             if (active()) {
                 // this line's page with the what-if, built right here
                 var L = D.lines.map(function (l) { return { k: l.k, num: l.num, desc: l.desc, by: l.by }; });
-                newTab(CREW.linePageDoc(CREW.lineData(L, base, cur, idxOf[k], D.dates, D.holIdx, D.holNames, D.year, true, describe(), true)));
+                var ld = CREW.lineData(L, base, cur, idxOf[k], D.dates, D.holIdx, D.holNames, D.year, true, describe(), true);
+                ld.from = 'grid';
+                newTab(CREW.linePageDoc(ld));
                 return;
             }
             var op = window.opener;
             if (!op || op.closed || typeof op.buildWhoIWorkWithHTML !== 'function') { alert('Go back to the main Polish Bid page and open this again. (The main page was closed or moved.)'); return; }
-            var html = op.buildWhoIWorkWithHTML(k); if (!html) return;
+            var html = op.buildWhoIWorkWithHTML(k, 'grid'); if (!html) return;
             newTab(html);
         });
+
+        document.getElementById('backTop').onclick = function () {
+            if (active() && !confirm('Leave this page? Your what-if will be lost unless you click Save what-if first.')) return;
+            window.close();
+            setTimeout(function () { if (!window.closed) alert('To go back, close this tab (click the X on this tab at the top of your browser).'); }, 300);
+        };
 
         // ---- what-if panel ----
         var selA = document.getElementById('wiA'), selB = document.getElementById('wiB'), selT = document.getElementById('wiT'), selF = document.getElementById('wiF');
@@ -4053,11 +4080,11 @@ function isLineConfirmed(lineNbr) {
         lineKey = lineKey || currentCalendarLine;
         if (!lineKey) return;
         if (!swapDataReady()) { alert('The line patterns are still loading. Try again in a few seconds.'); return; }
-        crewOpen(buildWhoIWorkWithHTML(lineKey));
+        crewOpen(buildWhoIWorkWithHTML(lineKey, 'main'));
     }
     function showWhoWorksWithWhom() {
         if (!swapDataReady()) { alert('The line patterns are still loading. Try again in a few seconds.'); return; }
-        crewOpen(buildWhoWorksWithWhomHTML());
+        crewOpen(buildWhoWorksWithWhomHTML('main'));
     }
 
     // Runs inside Your Edit (copied in with .toString()): who would I work with, using this plan?
@@ -4093,7 +4120,9 @@ function isLineConfirmed(lineNbr) {
         var note = mine || pNames.length
             ? 'Using your plan for Line ' + allLinesData[CURRENT_LINE].displayNum + (pNames.length ? ' and your changes on ' + pNames.join(', ') : '') + '. Everyone else is as bid.'
             : 'You have not changed anything yet, so this matches the lines as bid. Make swaps or add time off, then click the button again.';
-        var html = CREW.linePageDoc(CREW.lineData(L, base, cur, mi, dates, holIdx, CREW_HOL, CURRENT_BID_YEAR, true, note, true));
+        var ld = CREW.lineData(L, base, cur, mi, dates, holIdx, CREW_HOL, CURRENT_BID_YEAR, true, note, true);
+        ld.from = 'youredit';
+        var html = CREW.linePageDoc(ld);
         var w = window.open('', '_blank');
         if (!w) { alert('Your browser blocked the new tab. Allow pop-ups for this site and try again.'); return; }
         w.document.open(); w.document.write(html); w.document.close();
