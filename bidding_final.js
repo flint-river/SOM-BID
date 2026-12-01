@@ -3286,6 +3286,348 @@ function isLineConfirmed(lineNbr) {
         w.document.close();
     }
 
+    // =====================================================================
+    // WHO I WORK WITH / WHO WORKS WITH WHOM
+    // Based on the lines AS BID for the full year (May changes and seasonal
+    // desks included). 12-hour shifts; relief XX/XXX counted from 09:00.
+    // =====================================================================
+    let crewCache = null;
+    window.addEventListener('patternsLoaded', function () { crewCache = null; });
+
+    function crewData() {
+        if (crewCache) return crewCache;
+        const bidYear = typeof BID_CONFIG !== 'undefined' ? BID_CONFIG.getBidYear() : 2026;
+        const dates = [];
+        for (let d = new Date(bidYear, 3, 1); d <= new Date(bidYear + 1, 2, 31); d.setDate(d.getDate() + 1)) {
+            dates.push(d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate());
+        }
+        const H = window.HOLIDAYS || {};
+        const holIdx = [];
+        dates.forEach(function (ds, i) { if (H[ds]) holIdx.push(i); });
+        const order = ANNUAL_BID.slice().sort(function (a, b) {
+            if (a.lineDesc !== b.lineDesc) return a.lineDesc === 'SSOM' ? -1 : 1;
+            return (parseInt(a.lineNumber || getDisplayNumber(a.lineNbr), 10) || 0) - (parseInt(b.lineNumber || getDisplayNumber(b.lineNbr), 10) || 0);
+        });
+        const lines = [];
+        order.forEach(function (l) {
+            const cal = ALL_LINES_CALENDAR[l.lineNbr];
+            if (!cal) return;
+            const start = dates.map(function (ds) {
+                const day = cal.days[ds];
+                const code = day ? day.s : null;
+                if (!code || code === '--' || code === '-') return null;
+                const h = getShiftStartHour(code);
+                return h === null ? RELIEF_START_HOUR : h;
+            });
+            const work = start.filter(function (x) { return x !== null; }).length;
+            lines.push({ key: l.lineNbr, num: String(l.lineNumber || getDisplayNumber(l.lineNbr)), desc: l.lineDesc, start: start, work: work });
+        });
+        crewCache = { bidYear: bidYear, dates: dates, holIdx: holIdx, holNames: H, lines: lines };
+        return crewCache;
+    }
+
+    // A vs B over the year. hours = total hours on duty at the same time (same for both sides).
+    // same = how many of A's shifts overlap one of B's by at least an hour. st = one letter per day for A's view.
+    function crewPair(A, B, holIdx, wantDays) {
+        const n = A.start.length, isHol = {};
+        holIdx.forEach(function (i) { isHol[i] = true; });
+        let days = 0, same = 0, hours = 0, hol = 0, st = wantDays ? [] : null;
+        for (let i = 0; i < n; i++) {
+            const a = A.start[i], b = B.start[i];
+            const both = a !== null && b !== null;
+            if (both) { days++; if (isHol[i]) hol++; }
+            let ov = 0;
+            if (a !== null) {
+                const s1 = i * 24 + a;
+                for (let j = i - 1; j <= i + 1; j++) {
+                    if (j < 0 || j >= n || B.start[j] === null) continue;
+                    const s2 = j * 24 + B.start[j];
+                    const o = Math.min(s1 + 12, s2 + 12) - Math.max(s1, s2);
+                    if (o > 0) ov += o;
+                }
+                hours += ov;
+                if (ov >= 1) same++;
+            }
+            if (st) st.push(a !== null && ov >= 1 ? 'H' : both ? 'D' : a !== null ? 'm' : b !== null ? 't' : '.');
+        }
+        return { days: days, same: same, hours: hours, hol: hol, st: st ? st.join('') : '' };
+    }
+
+    function crewEsc(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+    const CREW_CSS = 'body{font-family:Arial,sans-serif;background:#0f172a;color:#e5e7eb;margin:0;padding:16px 20px;}' +
+        'h1{margin:0 0 4px;color:#e94560;font-size:22px;}a{color:#93c5fd;}' +
+        '.sub{color:#9ca3af;font-size:13px;margin-bottom:6px;max-width:1100px;}' +
+        '.warn{background:#3b2f0b;border:1px solid #a16207;color:#fde68a;border-radius:6px;padding:7px 11px;font-size:12px;margin:8px 0 12px;max-width:1100px;}' +
+        '.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0 12px;}' +
+        '.seg{display:inline-flex;border:1px solid #334155;border-radius:6px;overflow:hidden;}' +
+        '.seg button{background:#16213e;color:#9ca3af;border:none;padding:6px 12px;font-size:12px;font-weight:bold;cursor:pointer;}' +
+        '.seg button+button{border-left:1px solid #334155;}.seg button.on{background:#7c3aed;color:#fff;}' +
+        '.st{font-size:11px;padding:2px 8px;border-radius:10px;font-weight:bold;white-space:nowrap;}' +
+        '.st.avail{background:#14532d;color:#86efac;}.st.taken{background:#334155;color:#f3f4f6;}' +
+        '.pbtn{padding:6px 12px;border:none;border-radius:6px;background:#475569;color:#fff;font-weight:bold;cursor:pointer;}' +
+        '@media print{body{background:#fff;color:#000}.bar,.pbtn{display:none}}';
+
+    function crewSeg(id) {
+        return '<span class="seg" id="' + id + '"><button data-v="ALL" class="on">Both</button><button data-v="SSOM">SSOM</button><button data-v="SOM">SOM</button></span>';
+    }
+
+    // ---------- one line ----------
+    function buildWhoIWorkWithHTML(lineKey) {
+        const C = crewData();
+        const me = C.lines.find(function (l) { return l.key === lineKey; });
+        if (!me) return null;
+        const bidders = getLineToBidder();
+        const rows = C.lines.filter(function (l) { return l.key !== lineKey; }).map(function (o) {
+            const p = crewPair(me, o, C.holIdx, true);
+            return { k: o.key, num: o.num, desc: o.desc, by: bidders[o.key] || '', days: p.days, same: p.same, hours: p.hours, hol: p.hol, st: p.st };
+        });
+        const data = { me: { k: me.key, num: me.num, desc: me.desc, work: me.work, by: bidders[me.key] || '' }, rows: rows, dates: C.dates, hol: C.holIdx.map(function (i) { return [i, C.holNames[C.dates[i]]]; }), year: C.bidYear };
+        const title = 'Who I Work With - Line ' + me.num + ' ' + me.desc;
+        const css = CREW_CSS +
+            'table.t{border-collapse:collapse;width:100%;max-width:1100px;font-size:13px;}' +
+            '.t th{background:#1e293b;color:#cbd5e1;text-align:left;padding:7px 8px;font-size:12px;position:sticky;top:0;}' +
+            '.t td{padding:6px 8px;border-bottom:1px solid #1e293b;}.t tr.r{cursor:pointer;}.t tr.r:hover td{background:#16213e;}' +
+            '.meter{display:inline-block;width:90px;height:8px;background:#1e293b;border-radius:4px;vertical-align:middle;margin-left:6px;overflow:hidden;}.meter i{display:block;height:100%;background:#22c55e;}' +
+            '.zero{color:#f87171;font-weight:bold;}.taken td{opacity:.9}' +
+            '.never{max-width:1100px;background:#1e293b;border:1px solid #334155;border-radius:8px;padding:10px 12px;margin:16px 0;}' +
+            '.never h3{margin:0 0 6px;font-size:15px;color:#fca5a5;}.chip{display:inline-block;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:3px 10px;margin:3px;font-size:12px;}' +
+            '.cal{margin:6px 0 10px;}.cal table{border-collapse:collapse;}.cal td{width:20px;height:16px;border:1px solid #0f172a;font-size:9px;text-align:center;color:#0f172a;}' +
+            '.cal th{font-size:10px;color:#9ca3af;padding-right:6px;text-align:right;font-weight:normal;}' +
+            '.dH{background:#16a34a;}.dD{background:#facc15;}.dm{background:#94a3b8;}.dt{background:#2563eb;}.dn{background:#111827;}.dx{background:transparent;border:none!important;}.hol{outline:2px solid #ef4444;outline-offset:-2px;}' +
+            '.key span{display:inline-block;width:12px;height:12px;vertical-align:middle;margin:0 4px 0 10px;border-radius:2px;}.key{font-size:12px;color:#9ca3af;}';
+        const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + crewEsc(title) + '</title><style>' + css + '</style></head><body>' +
+            '<h1>&#128101; Who I Work With: Line ' + crewEsc(me.num) + ' (' + crewEsc(me.desc) + ')</h1>' +
+            '<div class="sub" id="hdr"></div>' +
+            '<div class="warn">&#9888;&#65039; This is based on the lines <b>as bid</b>. It can\'t know about swaps, vacation, trades or anything else people do later, so real life will be different.</div>' +
+            '<div class="bar">Show: ' + crewSeg('typ') +
+            ' &nbsp; Sort: <span class="seg" id="srt"><button data-v="most" class="on">Most together</button><button data-v="least">Least together</button><button data-v="line">Line number</button></span>' +
+            ' <button class="pbtn" id="gridBtn">&#128101; Who Works With Whom grid</button> <button class="pbtn" onclick="window.print()">&#128424; Print</button></div>' +
+            '<div class="key">Click a line to see the days you work together.<span class="dH"></span>on duty at the same time<span class="dD"></span>both working, different hours<span class="dm"></span>only you<span class="dt"></span>only them<span class="dn"></span>both off</div><br>' +
+            '<table class="t"><thead><tr><th>Line</th><th>Bid by</th><th title="Days you are both working, any hours">Days together</th><th title="Your shifts that overlap theirs by at least 1 hour">Same hours</th><th title="Total hours you are both on duty at the same time">Hours together</th><th>Holidays together</th></tr></thead><tbody id="tb"></tbody></table>' +
+            '<div class="never" id="never"></div>' +
+            '<script>var D=' + JSON.stringify(data).replace(/</g, '\\u003c') + ';(' + crewLinePageScript.toString() + ')();<\/script></body></html>';
+        return doc;
+    }
+
+    // Runs inside the "Who I Work With" tab (no access to the main page's variables except through window.opener)
+    function crewLinePageScript() {
+        var typ = 'ALL', srt = 'most', open = {};
+        var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        function esc(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+        function who(r) { return r.by ? '<span class="st taken">' + esc(r.by) + '</span>' : '<span class="st avail">Available</span>'; }
+        document.getElementById('hdr').innerHTML = D.year + '-' + (D.year + 1) + ' bid. Line ' + esc(D.me.num) + (D.me.by ? ' (bid by ' + esc(D.me.by) + ')' : '') +
+            ' works <b>' + D.me.work + ' days</b>. Here is every other SSOM and SOM line and how much of the year you are working together.';
+        var holSet = {}; D.hol.forEach(function (h) { holSet[h[0]] = h[1]; });
+        function cal(r) {
+            var byMonth = [], idx = {};
+            D.dates.forEach(function (ds, i) {
+                var p = ds.split('-'), mk = p[0] + '-' + p[1];
+                if (idx[mk] === undefined) { idx[mk] = byMonth.length; byMonth.push({ m: +p[1] - 1, cells: [] }); }
+                byMonth[idx[mk]].cells[+p[2]] = i;
+            });
+            var h = '<div class="cal"><table>';
+            byMonth.forEach(function (mo) {
+                h += '<tr><th>' + MON[mo.m] + '</th>';
+                for (var d = 1; d <= 31; d++) {
+                    var i = mo.cells[d];
+                    if (i === undefined) { h += '<td class="dx"></td>'; continue; }
+                    var c = r.st.charAt(i), cls = c === 'H' ? 'dH' : c === 'D' ? 'dD' : c === 'm' ? 'dm' : c === 't' ? 'dt' : 'dn';
+                    h += '<td class="' + cls + (holSet[i] ? ' hol' : '') + '" title="' + MON[mo.m] + ' ' + d + (holSet[i] ? ' (' + esc(holSet[i]) + ')' : '') + '">' + d + '</td>';
+                }
+                h += '</tr>';
+            });
+            return h + '</table><a href="#" data-open="' + r.k + '">Open Line ' + esc(r.num) + '\'s own Who I Work With page</a></div>';
+        }
+        function render() {
+            var rows = D.rows.filter(function (r) { return typ === 'ALL' || r.desc === typ; });
+            rows.sort(function (a, b) {
+                if (srt === 'line') return (a.desc === b.desc ? 0 : a.desc === 'SSOM' ? -1 : 1) || (parseInt(a.num, 10) - parseInt(b.num, 10));
+                var d = (b.hours - a.hours) || (b.days - a.days);
+                return srt === 'least' ? -d : d;
+            });
+            var maxH = 1; D.rows.forEach(function (r) { if (r.hours > maxH) maxH = r.hours; });
+            var h = '';
+            rows.forEach(function (r) {
+                var pct = D.me.work ? Math.round(r.days / D.me.work * 100) : 0;
+                h += '<tr class="r" data-k="' + r.k + '"><td><b>Line ' + esc(r.num) + '</b> <span style="color:#9ca3af;font-size:11px;">' + r.desc + '</span></td><td>' + who(r) + '</td>' +
+                    '<td>' + r.days + ' <span style="color:#9ca3af;">(' + pct + '%)</span></td>' +
+                    '<td' + (r.same ? '' : ' class="zero"') + '>' + (r.same ? r.same : 'never') + '</td>' +
+                    '<td>' + r.hours + '<span class="meter"><i style="width:' + Math.round(r.hours / maxH * 100) + '%"></i></span></td>' +
+                    '<td>' + r.hol + '</td></tr>';
+                if (open[r.k]) h += '<tr><td colspan="6">' + cal(r) + '</td></tr>';
+            });
+            document.getElementById('tb').innerHTML = h || '<tr><td colspan="6" style="color:#9ca3af;">No lines.</td></tr>';
+            var pool = D.rows.filter(function (r) { return typ === 'ALL' || r.desc === typ; });
+            var never = pool.filter(function (r) { return r.same === 0; });
+            var rare = pool.filter(function (r) { return r.same > 0 && r.same <= Math.max(1, Math.round(D.me.work * 0.1)); });
+            function chips(a) { return a.length ? a.map(function (r) { return '<span class="chip">Line ' + esc(r.num) + ' ' + r.desc + ' &middot; ' + (r.by ? esc(r.by) : 'Available') + '</span>'; }).join('') : '<span style="color:#9ca3af;font-size:12px;">None</span>'; }
+            document.getElementById('never').innerHTML = '<h3>&#128683; Who you don\'t work with</h3>' +
+                '<div style="font-size:12px;color:#9ca3af;margin-bottom:4px;"><b style="color:#e5e7eb;">Never at the same time</b> (your shifts never overlap theirs all year):</div>' + chips(never) +
+                '<div style="font-size:12px;color:#9ca3af;margin:8px 0 4px;"><b style="color:#e5e7eb;">Rarely</b> (10% of your shifts or fewer):</div>' + chips(rare);
+        }
+        function seg(id, fn) {
+            var s = document.getElementById(id);
+            s.addEventListener('click', function (e) {
+                var b = e.target.closest('button'); if (!b) return;
+                [].forEach.call(s.querySelectorAll('button'), function (x) { x.classList.toggle('on', x === b); });
+                fn(b.getAttribute('data-v')); render();
+            });
+        }
+        seg('typ', function (v) { typ = v; });
+        seg('srt', function (v) { srt = v; });
+        function openPage(builder, arg) {
+            var op = window.opener;
+            if (!op || op.closed || typeof op[builder] !== 'function') { alert('Go back to the main Polish Bid page and open this again. (The main page was closed or moved.)'); return; }
+            var html = op[builder](arg); if (!html) return;
+            var w = window.open('', '_blank');
+            if (!w) { alert('Your browser blocked the new tab. Allow pop-ups for this site and try again.'); return; }
+            try { w.opener = op; } catch (x) {}
+            w.document.open(); w.document.write(html); w.document.close();
+        }
+        document.getElementById('tb').addEventListener('click', function (e) {
+            var a = e.target.closest('[data-open]');
+            if (a) { e.preventDefault(); openPage('buildWhoIWorkWithHTML', a.getAttribute('data-open')); return; }
+            var tr = e.target.closest('tr.r'); if (!tr) return;
+            var k = tr.getAttribute('data-k'); open[k] = !open[k]; render();
+        });
+        document.getElementById('gridBtn').onclick = function () { openPage('buildWhoWorksWithWhomHTML'); };
+        render();
+    }
+
+    // ---------- everyone vs everyone ----------
+    function buildWhoWorksWithWhomHTML() {
+        const C = crewData();
+        const bidders = getLineToBidder();
+        const L = C.lines, n = L.length;
+        const hours = [], days = [], same = [];
+        for (let i = 0; i < n; i++) { hours.push(new Array(n).fill(0)); days.push(new Array(n).fill(0)); same.push(new Array(n).fill(0)); }
+        for (let i = 0; i < n; i++) {
+            for (let j = i + 1; j < n; j++) {
+                const p = crewPair(L[i], L[j], C.holIdx, false), q = crewPair(L[j], L[i], C.holIdx, false);
+                hours[i][j] = hours[j][i] = p.hours;
+                days[i][j] = days[j][i] = p.days;
+                same[i][j] = p.same; same[j][i] = q.same;
+            }
+        }
+        const data = { year: C.bidYear, lines: L.map(function (l) { return { k: l.key, num: l.num, desc: l.desc, work: l.work, by: bidders[l.key] || '' }; }), hours: hours, days: days, same: same };
+        const css = CREW_CSS +
+            '.wrap{overflow:auto;max-height:calc(100vh - 210px);border:1px solid #334155;border-radius:6px;}' +
+            'table.g{border-collapse:separate;border-spacing:0;font-size:10px;}' +
+            '.g th,.g td{border-right:1px solid #0f172a;border-bottom:1px solid #0f172a;}' +
+            '.g td{width:28px;min-width:28px;height:20px;text-align:center;color:#0f172a;font-weight:bold;cursor:default;}' +
+            '.g thead th{position:sticky;top:0;background:#1e293b;color:#cbd5e1;z-index:2;height:64px;vertical-align:bottom;padding:2px 0;}' +
+            '.g thead th div{writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap;margin:0 auto;}' +
+            '.g tbody th{position:sticky;left:0;background:#1e293b;color:#e5e7eb;text-align:left;white-space:nowrap;padding:0 8px;z-index:1;font-weight:normal;cursor:pointer;}' +
+            '.g tbody th:hover{color:#93c5fd;text-decoration:underline;}' +
+            '.g thead th.corner{left:0;z-index:3;}' +
+            '.g td.self{background:#334155!important;}.g td.z{color:#f87171;}' +
+            '.g .grpS{border-left:3px solid #e94560;}.g tr.grpT td,.g tr.grpT th{border-top:3px solid #e94560;}' +
+            '.g tr:hover td,.g tr:hover th{filter:brightness(1.15);}' +
+            '#tip{position:fixed;pointer-events:none;background:#111827;border:1px solid #475569;border-radius:6px;padding:7px 10px;font-size:12px;display:none;z-index:10;max-width:320px;}' +
+            '.scale{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#9ca3af;}.scale i{display:inline-block;width:18px;height:12px;}';
+        const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Who Works With Whom - ' + C.bidYear + '-' + (C.bidYear + 1) + '</title><style>' + css + '</style></head><body>' +
+            '<h1>&#128101; Who Works With Whom</h1>' +
+            '<div class="sub">' + C.bidYear + '-' + (C.bidYear + 1) + ' bid. Every SSOM and SOM line against every other line. Darker green = more time together; red 0 = never at the same time. Hover a square for details. Click a line name for its own Who I Work With page.</div>' +
+            '<div class="warn">&#9888;&#65039; Based on the lines <b>as bid</b>. Swaps, vacation, trades and anything else people do later aren\'t known here.</div>' +
+            '<div class="bar">Show: ' + crewSeg('typ') +
+            ' &nbsp; Measure: <span class="seg" id="met"><button data-v="same" class="on" title="How many of the row line\'s shifts overlap the column line\'s by at least 1 hour">Shifts together</button><button data-v="days">Days together</button><button data-v="hours">Hours together</button></span>' +
+            ' <span class="scale" id="scale"></span> <button class="pbtn" onclick="window.print()">&#128424; Print</button></div>' +
+            '<div class="wrap"><table class="g" id="g"></table></div><div id="tip"></div>' +
+            '<script>var D=' + JSON.stringify(data).replace(/</g, '\\u003c') + ';(' + crewGridPageScript.toString() + ')();<\/script></body></html>';
+        return doc;
+    }
+
+    function crewGridPageScript() {
+        var typ = 'ALL', met = 'same';
+        function esc(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+        function lbl(l) { return l.num + ' ' + l.desc; }
+        function color(v, max) {
+            if (!v) return '#1f2937';
+            var t = Math.min(1, v / max);
+            var r = Math.round(220 - 200 * t), g = Math.round(252 - 90 * t), b = Math.round(231 - 180 * t);
+            return 'rgb(' + r + ',' + g + ',' + b + ')';
+        }
+        function render() {
+            var idx = []; D.lines.forEach(function (l, i) { if (typ === 'ALL' || l.desc === typ) idx.push(i); });
+            var M = D[met], max = 1;
+            idx.forEach(function (i) { idx.forEach(function (j) { if (i !== j && M[i][j] > max) max = M[i][j]; }); });
+            var h = '<thead><tr><th class="corner"></th>';
+            idx.forEach(function (j, c) {
+                var l = D.lines[j], first = c > 0 && D.lines[idx[c - 1]].desc !== l.desc;
+                h += '<th' + (first ? ' class="grpS"' : '') + ' title="Line ' + esc(lbl(l)) + (l.by ? ' - ' + esc(l.by) : ' - Available') + '"><div>' + esc(l.num) + ' ' + (l.desc === 'SSOM' ? 'SS' : 'S') + '</div></th>';
+            });
+            h += '</tr></thead><tbody>';
+            idx.forEach(function (i, r) {
+                var l = D.lines[i], first = r > 0 && D.lines[idx[r - 1]].desc !== l.desc;
+                h += '<tr' + (first ? ' class="grpT"' : '') + '><th data-k="' + l.k + '" title="Open Line ' + esc(lbl(l)) + '\'s Who I Work With page">Line ' + esc(lbl(l)) + ' &middot; ' + (l.by ? esc(l.by) : '<span style="color:#86efac">Available</span>') + '</th>';
+                idx.forEach(function (j, c) {
+                    var cf = c > 0 && D.lines[idx[c - 1]].desc !== D.lines[j].desc ? ' grpS' : '';
+                    if (i === j) { h += '<td class="self' + cf + '"></td>'; return; }
+                    var v = M[i][j];
+                    h += '<td class="' + (v ? '' : 'z') + cf + '" data-i="' + i + '" data-j="' + j + '" style="background:' + color(v, max) + '">' + v + '</td>';
+                });
+                h += '</tr>';
+            });
+            document.getElementById('g').innerHTML = h + '</tbody>';
+            document.getElementById('scale').innerHTML = (met === 'same' ? 'Number = the row line\'s shifts that overlap the column line\'s. ' : met === 'days' ? 'Number = days both lines work. ' : 'Number = hours on duty at the same time. ') +
+                'less <i style="background:' + color(1, 4) + '"></i><i style="background:' + color(2, 4) + '"></i><i style="background:' + color(3, 4) + '"></i><i style="background:' + color(4, 4) + '"></i> more &nbsp; <i style="background:#1f2937"></i> never';
+        }
+        function seg(id, fn) {
+            var s = document.getElementById(id);
+            s.addEventListener('click', function (e) {
+                var b = e.target.closest('button'); if (!b) return;
+                [].forEach.call(s.querySelectorAll('button'), function (x) { x.classList.toggle('on', x === b); });
+                fn(b.getAttribute('data-v')); render();
+            });
+        }
+        seg('typ', function (v) { typ = v; });
+        seg('met', function (v) { met = v; });
+        var tip = document.getElementById('tip');
+        document.getElementById('g').addEventListener('mousemove', function (e) {
+            var td = e.target.closest('td[data-i]');
+            if (!td) { tip.style.display = 'none'; return; }
+            var i = +td.getAttribute('data-i'), j = +td.getAttribute('data-j'), a = D.lines[i], b = D.lines[j];
+            tip.innerHTML = '<b>Line ' + esc(lbl(a)) + '</b> (' + (a.by ? esc(a.by) : 'Available') + ')<br>&amp; <b>Line ' + esc(lbl(b)) + '</b> (' + (b.by ? esc(b.by) : 'Available') + ')<hr style="border-color:#334155">' +
+                'Days together: <b>' + D.days[i][j] + '</b><br>' +
+                'Hours at the same time: <b>' + D.hours[i][j] + '</b><br>' +
+                'Line ' + esc(a.num) + ' shifts overlapping: <b>' + (D.same[i][j] || 'never') + '</b> of ' + a.work + '<br>' +
+                'Line ' + esc(b.num) + ' shifts overlapping: <b>' + (D.same[j][i] || 'never') + '</b> of ' + b.work;
+            tip.style.display = 'block';
+            tip.style.left = Math.min(e.clientX + 14, window.innerWidth - 330) + 'px';
+            tip.style.top = Math.min(e.clientY + 14, window.innerHeight - 140) + 'px';
+        });
+        document.getElementById('g').addEventListener('mouseleave', function () { tip.style.display = 'none'; });
+        document.getElementById('g').addEventListener('click', function (e) {
+            var th = e.target.closest('tbody th[data-k]'); if (!th) return;
+            var op = window.opener;
+            if (!op || op.closed || typeof op.buildWhoIWorkWithHTML !== 'function') { alert('Go back to the main Polish Bid page and open this again. (The main page was closed or moved.)'); return; }
+            var html = op.buildWhoIWorkWithHTML(th.getAttribute('data-k')); if (!html) return;
+            var w = window.open('', '_blank');
+            if (!w) { alert('Your browser blocked the new tab. Allow pop-ups for this site and try again.'); return; }
+            try { w.opener = op; } catch (x) {}
+            w.document.open(); w.document.write(html); w.document.close();
+        });
+        render();
+    }
+
+    function crewOpen(html) {
+        if (!html) return;
+        const w = openPrintWindow('');
+        if (!w) return;
+        w.document.open(); w.document.write(html); w.document.close();
+    }
+    function showWhoIWorkWith(lineKey) {
+        lineKey = lineKey || currentCalendarLine;
+        if (!lineKey) return;
+        if (!swapDataReady()) { alert('The line patterns are still loading. Try again in a few seconds.'); return; }
+        crewOpen(buildWhoIWorkWithHTML(lineKey));
+    }
+    function showWhoWorksWithWhom() {
+        if (!swapDataReady()) { alert('The line patterns are still loading. Try again in a few seconds.'); return; }
+        crewOpen(buildWhoWorksWithWhomHTML());
+    }
+
     function openAutoSwapFromCompare(lineA, lineB) {
         const type = currentSwapCategory === 'twoDayPickup' ? '2d' : '57';
         try { sessionStorage.setItem('yourEditAutoSwap', JSON.stringify({ line: lineA, partner: lineB, type: type })); } catch (e) {}

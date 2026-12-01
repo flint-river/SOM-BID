@@ -63,6 +63,7 @@
             <!-- VIEWS -->
             <a href="#" onclick="openYearTimeline(); return false;" class="btn" style="background:#047857; color:white; text-decoration:none;">📅 Yearly Timelines</a>
             <button class="btn" onclick="showHolidaySummary()" style="background:#065f46; color:white;">🎄 Holidays</button>
+            <button class="btn" onclick="showWhoWorksWithWhom()" style="background:#0e7490; color:white;" title="Grid of every line against every line: who works together and who never does">👥 Who Works With Whom</button>
 
             <span style="color:#444; margin:0 2px;">│</span>
 
@@ -230,6 +231,7 @@
                     <button class="btn btn-legend" onclick="toggleCalendarView()" style="margin-right:10px; background:#9b59b6; color:white;">📅 Toggle View</button>
                     <button class="btn btn-legend" onclick="copyCalendarLink()" style="margin-right:10px;">🔗 Copy Link</button>
                     <button class="btn" onclick="exportCurrentLineICS()" style="margin-right:10px; background:#4ecca3; color:#1a1a2e;">📥 Export ICS</button>
+                    <button class="btn" onclick="showWhoIWorkWith(currentCalendarLine)" style="margin-right:10px; background:#0e7490; color:white;" title="See how often this line works with every other line, and who it never works with">👥 Who I Work With</button>
                     <button class="btn" onclick="showSwapMatches(currentCalendarLine)" style="margin-right:10px; background:#7c3aed; color:white;" title="See every line that can do a 5/7 or 2-Day Pickup swap with this line">🔄 Swap Matches</button>
                     <button class="btn" onclick="exportCurrentYearOverviewHTML()" style="margin-right:10px; background:#0066CC; color:white;">✏️ YOUR EDIT</button>
                     <button class="btn" onclick="printCalendar()" style="margin-right:10px;">🖨️ Print</button>
