@@ -248,6 +248,14 @@
             line-height: 1.15;
         }
         .line-header .bidder.open { color: #4ade80; font-weight: bold; }
+        /* Sorting and dragging lines */
+        tbody td.line-header { cursor: grab; }
+        tbody td.line-header:active { cursor: grabbing; }
+        tbody tr.open-start td { border-top: 3px solid #4ade80 !important; }
+        tbody tr.dragging td { opacity: 0.35; }
+        tbody tr.drop-before td { box-shadow: inset 0 3px 0 #facc15; }
+        tbody tr.drop-after td { box-shadow: inset 0 -3px 0 #facc15; }
+        tbody tr.moved td.line-header { background: #3b2f0b !important; box-shadow: inset 4px 0 0 #facc15; }
         .line-header .bidder.wait { color: #64748b; }
 
         .day-cell {
@@ -403,6 +411,14 @@
                     <option value="som-open" id="optSomOpen">SOM Lines Not Bid Yet</option>
                 </select>
             </div>
+            <div class="filter-group">
+                <label>Sort:</label>
+                <select id="lineSort" class="filter-select" onchange="setSortMode(this.value)" title="Put the lines people already bid at the top">
+                    <option value="line">Line order</option>
+                    <option value="taken">Taken first, then open</option>
+                </select>
+            </div>
+            <button class="control-btn" onclick="resetOrder()" title="Undo any lines you dragged and put everything back in order">&#8634; Reset Order</button>
             <button class="control-btn" onclick="scrollToToday()">Today</button>
             <a href="#" onclick="goBackToBidApp(); return false;" class="back-btn">Back to Bid App</a>
         </div>
@@ -826,7 +842,7 @@
             let lineRows = '';
             const lines = window.ANNUAL_BID || [];
 
-            lines.forEach(line => {
+            lines.forEach((line, lineIdx) => {
                 const lineKey = line.lineNbr;
                 const displayNum = line.lineNumber || lineKey.split('-')[0];
                 const lineType = line.lineDesc;
@@ -835,7 +851,7 @@
 
                 if (!calData) return;
 
-                let cells = `<td class="line-header ${isFavorite ? 'favorite' : ''}"
+                let cells = `<td class="line-header ${isFavorite ? 'favorite' : ''}" draggable="true"
                     data-line="${lineKey}" data-type="${lineType}"
                     onclick="openLineCalendar('${lineKey}')"
                     title="${isFavorite ? '* ' : ''}Line ${displayNum} (${lineType})">${isFavorite ? '* ' : ''}${displayNum}-${lineType}${bidderLabelHTML(lineKey)}</td>`;
@@ -876,7 +892,7 @@
                     dayIndex++;
                 }
 
-                lineRows += `<tr data-line="${lineKey}" data-type="${lineType}" data-favorite="${isFavorite}">${cells}</tr>`;
+                lineRows += `<tr data-idx="${lineIdx}" data-line="${lineKey}" data-type="${lineType}" data-favorite="${isFavorite}">${cells}</tr>`;
             });
 
             container.innerHTML = `
@@ -891,6 +907,95 @@
             `;
 
             applyFilters();
+            setupRowDragging();
+            applySort();
+        }
+
+        // ---- Sort: line order, or lines already taken on top ----
+        let manualOrder = false;   // true once someone drags a line
+        function getSortMode() {
+            try { return localStorage.getItem('polish_bid_timeline_sort') === 'taken' ? 'taken' : 'line'; } catch (e) { return 'line'; }
+        }
+        function setSortMode(v) {
+            try { localStorage.setItem('polish_bid_timeline_sort', v); } catch (e) {}
+            applySort();
+        }
+        function applySort() {
+            const tb = document.querySelector('.timeline-table tbody');
+            if (!tb) return;
+            const mode = getSortMode();
+            const sel = document.getElementById('lineSort');
+            if (sel) sel.value = mode;
+            const rows = Array.from(tb.querySelectorAll('tr[data-line]'));
+            rows.sort((a, b) => {
+                if (mode === 'taken' && takenLoaded) {
+                    const ta = isLineTaken(a.dataset.line) ? 0 : 1, tb2 = isLineTaken(b.dataset.line) ? 0 : 1;
+                    if (ta !== tb2) return ta - tb2;
+                }
+                return (+a.dataset.idx) - (+b.dataset.idx);
+            });
+            rows.forEach(r => { r.classList.remove('moved'); tb.appendChild(r); });
+            manualOrder = false;
+            markDivider();
+        }
+        function resetOrder() { applySort(); }
+
+        // Green line between the taken lines and the open ones
+        function markDivider() {
+            const rows = Array.from(document.querySelectorAll('.timeline-table tbody tr[data-line]'));
+            rows.forEach(r => r.classList.remove('open-start'));
+            if (getSortMode() !== 'taken' || !takenLoaded || manualOrder) return;
+            const visible = rows.filter(r => r.style.display !== 'none');
+            const firstOpen = visible.findIndex(r => !isLineTaken(r.dataset.line));
+            if (firstOpen > 0) visible[firstOpen].classList.add('open-start');
+        }
+
+        // ---- Drag a line by its name box to put it next to another line ----
+        let dragRow = null;
+        function setupRowDragging() {
+            const tb = document.querySelector('.timeline-table tbody');
+            if (!tb || tb.dataset.dragReady) return;
+            tb.dataset.dragReady = '1';
+            function clearMarks() { tb.querySelectorAll('.drop-before,.drop-after').forEach(r => r.classList.remove('drop-before', 'drop-after')); }
+            tb.addEventListener('dragstart', e => {
+                const td = e.target.closest && e.target.closest('td.line-header');
+                if (!td) { e.preventDefault(); return; }
+                dragRow = td.parentElement;
+                hideTooltip();
+                e.dataTransfer.effectAllowed = 'move';
+                try { e.dataTransfer.setData('text/plain', dragRow.dataset.line); } catch (x) {}
+                try { e.dataTransfer.setDragImage(td, 10, 10); } catch (x) {}
+                setTimeout(() => dragRow && dragRow.classList.add('dragging'), 0);
+            });
+            tb.addEventListener('dragover', e => {
+                if (!dragRow) return;
+                const tr = e.target.closest && e.target.closest('tr[data-line]');
+                if (!tr) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                clearMarks();
+                if (tr === dragRow) return;
+                const r = tr.getBoundingClientRect();
+                tr.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-before' : 'drop-after');
+            });
+            tb.addEventListener('drop', e => {
+                if (!dragRow) return;
+                const tr = e.target.closest && e.target.closest('tr[data-line]');
+                e.preventDefault();
+                if (tr && tr !== dragRow) {
+                    const r = tr.getBoundingClientRect();
+                    if (e.clientY < r.top + r.height / 2) tr.before(dragRow); else tr.after(dragRow);
+                    dragRow.classList.add('moved');
+                    manualOrder = true;
+                    markDivider();
+                }
+                clearMarks();
+            });
+            tb.addEventListener('dragend', () => {
+                clearMarks();
+                if (dragRow) dragRow.classList.remove('dragging');
+                dragRow = null;
+            });
         }
 
         // Show tooltip
@@ -1032,6 +1137,7 @@
             }
             updateOpenCounts();
             updateLineLabels();
+            if (!manualOrder) applySort(); else markDivider();
         }
 
         function isLineTaken(lineKey) {
@@ -1090,6 +1196,7 @@
 
                 row.style.display = show ? '' : 'none';
             });
+            markDivider();
         }
 
         // Load patterns directly from Firebase for non-default years
