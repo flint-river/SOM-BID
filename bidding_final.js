@@ -3512,12 +3512,13 @@ function isLineConfirmed(lineNbr) {
         }
         const data = { year: C.bidYear, lines: L.map(function (l) { return { k: l.key, num: l.num, desc: l.desc, work: l.work, by: bidders[l.key] || '' }; }), hours: hours, days: days, same: same };
         const css = CREW_CSS +
-            '.wrap{overflow:auto;max-height:calc(100vh - 210px);border:1px solid #334155;border-radius:6px;}' +
+            '.wrap{overflow:auto;max-height:calc(100vh - 190px);border:1px solid #334155;border-radius:6px;}' +
             'table.g{border-collapse:separate;border-spacing:0;font-size:10px;}' +
             '.g th,.g td{border-right:1px solid #0f172a;border-bottom:1px solid #0f172a;}' +
             '.g td{width:28px;min-width:28px;height:20px;text-align:center;color:#0f172a;font-weight:bold;cursor:default;}' +
-            '.g thead th{position:sticky;top:0;background:#1e293b;color:#cbd5e1;z-index:2;height:64px;vertical-align:bottom;padding:2px 0;}' +
-            '.g thead th div{writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap;margin:0 auto;}' +
+            '.g thead th{position:sticky;top:0;background:#1e293b;color:#cbd5e1;z-index:2;height:150px;vertical-align:bottom;padding:4px 0;}' +
+            '.g thead th .nm{color:#e5e7eb;}.g thead th .nm.av{color:#86efac;}' +
+            '.g thead th div{writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap;margin:0 auto;max-height:142px;overflow:hidden;text-overflow:ellipsis;font-weight:normal;}' +
             '.g tbody th{position:sticky;left:0;background:#1e293b;color:#e5e7eb;text-align:left;white-space:nowrap;padding:0 8px;z-index:1;font-weight:normal;cursor:pointer;}' +
             '.g tbody th:hover{color:#93c5fd;text-decoration:underline;}' +
             '.g thead th.corner{left:0;z-index:3;}' +
@@ -3555,7 +3556,7 @@ function isLineConfirmed(lineNbr) {
             var h = '<thead><tr><th class="corner"></th>';
             idx.forEach(function (j, c) {
                 var l = D.lines[j], first = c > 0 && D.lines[idx[c - 1]].desc !== l.desc;
-                h += '<th' + (first ? ' class="grpS"' : '') + ' title="Line ' + esc(lbl(l)) + (l.by ? ' - ' + esc(l.by) : ' - Available') + '"><div>' + esc(l.num) + ' ' + (l.desc === 'SSOM' ? 'SS' : 'S') + '</div></th>';
+                h += '<th' + (first ? ' class="grpS"' : '') + ' title="Line ' + esc(lbl(l)) + (l.by ? ' - ' + esc(l.by) : ' - Available') + '"><div><b>' + esc(l.num) + ' ' + (l.desc === 'SSOM' ? 'SS' : 'S') + '</b> ' + (l.by ? '<span class="nm">' + esc(l.by) + '</span>' : '<span class="nm av">Available</span>') + '</div></th>';
             });
             h += '</tr></thead><tbody>';
             idx.forEach(function (i, r) {
