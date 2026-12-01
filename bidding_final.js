@@ -3797,7 +3797,7 @@ function isLineConfirmed(lineNbr) {
             ' <span class="scale" id="scale"></span> <button class="wbtn" id="wiToggle">&#129514; What-if</button> <button class="pbtn" onclick="window.print()">&#128424; Print</button></div>' +
             '<div class="wipanel" id="wiPanel" style="display:none">' +
             '<h3>&#129514; What-if (private: only on your screen, nothing is saved or shared)</h3>' +
-            '<div class="wirow"><b>Add a swap:</b> <select id="wiA"></select> &harr; <select id="wiB"></select> <select id="wiT"></select> <select id="wiF"></select> <button class="wbtn" id="wiAdd">Add swap</button></div>' +
+            '<div class="wirow"><b id="wiAddLbl">Add a swap:</b> <select id="wiA"></select> &harr; <select id="wiB"></select> <select id="wiT"></select> <select id="wiF"></select> <button class="wbtn" id="wiAdd">+ Add swap</button> <span id="wiAdded" style="color:#86efac;font-weight:bold;"></span></div>' +
             '<div class="wirow"><button class="wbtn gray" id="wiOpen">&#128194; Open file</button><span style="color:#9ca3af">a Your Edit plan (one or more) or a saved what-if</span>' +
             ' <button class="wbtn gray" id="wiSave">&#128190; Save what-if</button> <button class="wbtn gray" id="wiClear">&#8634; Back to as bid</button>' +
             '<input type="file" id="wiFile" accept=".json,application/json" multiple style="display:none"></div>' +
@@ -3997,7 +3997,20 @@ function isLineConfirmed(lineNbr) {
         fillB();
         document.getElementById('wiAdd').onclick = function () {
             var o = opts[+selT.value]; if (!o) return;
-            W.swaps.push({ a: selA.value, b: selB.value, type: o.type, give: o.give, take: o.take, aFirst: o.type !== '2d' || selF.value !== 'b' });
+            var sw = { a: selA.value, b: selB.value, type: o.type, give: o.give, take: o.take, aFirst: o.type !== '2d' || selF.value !== 'b' };
+            var dup = W.swaps.some(function (x) {
+                return x.type === sw.type && ((x.a === sw.a && x.b === sw.b) || (x.a === sw.b && x.b === sw.a));
+            });
+            if (dup) { alert('That swap is already in your what-if.'); return; }
+            W.swaps.push(sw);
+            var a = D.lines[idxOf[sw.a]], b = D.lines[idxOf[sw.b]];
+            // reset the form so the next swap starts fresh
+            selA.value = ''; fillB();
+            document.getElementById('wiAdd').innerHTML = '+ Add another swap';
+            document.getElementById('wiAddLbl').textContent = 'Add another swap:';
+            var ad = document.getElementById('wiAdded');
+            ad.textContent = '\u2713 Added Line ' + a.num + ' ' + a.desc + ' & Line ' + b.num + ' ' + b.desc + '. Add as many as you like.';
+            clearTimeout(ad._t); ad._t = setTimeout(function () { ad.textContent = ''; }, 6000);
             update();
         };
         function describe() {
@@ -4012,7 +4025,9 @@ function isLineConfirmed(lineNbr) {
                 var a = D.lines[idxOf[s.a]], b = D.lines[idxOf[s.b]], r = results[W.plans.length + n] || {};
                 h += '<div class="witem">&#128260; <b>' + (a ? esc(nm(a)) : esc(s.a)) + '</b> &harr; <b>' + (b ? esc(nm(b)) : esc(s.b)) + '</b> &middot; ' + TYPE[s.type] +
                     (s.type === '2d' && a && b ? ' &middot; ' + esc('Line ' + (s.aFirst ? a.num : b.num)) + ' first' : '') +
-                    ' <span style="color:#9ca3af">&middot; ' + (r.missing ? 'line not found' : r.applied + ' cycle' + (r.applied === 1 ? '' : 's') + ' swapped' + (r.skipped ? ', ' + r.skipped + ' skipped (already changed or 8-hour rest)' : '')) + '</span>' +
+                    ' <span style="color:' + (r.applied === 0 && !r.missing ? '#fca5a5' : '#9ca3af') + '">&middot; ' + (r.missing ? 'line not found'
+                        : r.applied === 0 ? 'could not be done: these lines were already changed by a swap or plan above (or the 8-hour rest rule)'
+                        : r.applied + ' cycle' + (r.applied === 1 ? '' : 's') + ' swapped' + (r.skipped ? ', ' + r.skipped + ' skipped (already changed above, or 8-hour rest)' : '')) + '</span>' +
                     '<button title="Remove" data-rm="s' + n + '">&#10005;</button></div>';
             });
             W.plans.forEach(function (p, n) {
@@ -4021,7 +4036,12 @@ function isLineConfirmed(lineNbr) {
                     (r.unknown ? ' <span style="color:#fca5a5">(' + r.unknown + ' line(s) not in this bid)</span>' : '') +
                     '<button title="Remove" data-rm="p' + n + '">&#10005;</button></div>';
             });
-            document.getElementById('wiList').innerHTML = h || '<div style="color:#9ca3af;font-size:12px;">Nothing added yet. Add a swap or open a file. The grid shows the lines as bid until you do.</div>';
+            var n = W.swaps.length + W.plans.length;
+            document.getElementById('wiList').innerHTML = h
+                ? '<div style="font-size:12px;color:#c4b5fd;margin-top:6px;"><b>In this what-if (' + W.swaps.length + ' swap' + (W.swaps.length === 1 ? '' : 's') + (W.plans.length ? ', ' + W.plans.length + ' plan file' + (W.plans.length === 1 ? '' : 's') : '') + '):</b> they are applied top to bottom. Click &#10005; to take one out.</div>' + h
+                : '<div style="color:#9ca3af;font-size:12px;">Nothing added yet. Add as many swaps as you like, or open a file. The grid shows the lines as bid until you do.</div>';
+            document.getElementById('wiAdd').innerHTML = n ? '+ Add another swap' : '+ Add swap';
+            document.getElementById('wiAddLbl').textContent = n ? 'Add another swap:' : 'Add a swap:';
         }
         document.getElementById('wiList').addEventListener('click', function (e) {
             var b = e.target.closest('[data-rm]'); if (!b) return;
