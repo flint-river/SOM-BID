@@ -111,7 +111,7 @@
         .header-backdrop {
             position: absolute;
             top: 0;
-            left: 71px; /* After line-header column */
+            left: 141px; /* After line-header column */
             right: 0;
             height: 69px; /* Height of all 3 header rows (23px each) */
             background: #0f3460;
@@ -124,7 +124,7 @@
             position: absolute;
             top: 0;
             left: 0;
-            width: 71px; /* Width of line-header column */
+            width: 141px; /* Width of line-header column */
             height: 69px; /* Height of all 3 header rows */
             background: #1a1a2e;
             z-index: 6; /* Above header-backdrop but below header cells */
@@ -212,8 +212,13 @@
             left: 0;
             background: #1a1a2e !important;
             z-index: 5;
-            min-width: 70px !important;
-            max-width: 70px !important;
+            min-width: 140px !important;
+            max-width: 140px !important;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            text-align: left;
+            padding-left: 6px !important;
             cursor: pointer;
             font-weight: bold;
             font-size: 11px;
@@ -232,6 +237,18 @@
         .line-header.favorite {
             color: #FFD700;
         }
+        /* Who bid the line (or Available) under the line number */
+        .line-header .bidder {
+            display: block;
+            font-size: 10px;
+            font-weight: normal;
+            color: #cbd5e1;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            line-height: 1.15;
+        }
+        .line-header .bidder.open { color: #4ade80; font-weight: bold; }
+        .line-header .bidder.wait { color: #64748b; }
 
         .day-cell {
             cursor: pointer;
@@ -821,7 +838,7 @@
                 let cells = `<td class="line-header ${isFavorite ? 'favorite' : ''}"
                     data-line="${lineKey}" data-type="${lineType}"
                     onclick="openLineCalendar('${lineKey}')"
-                    title="${isFavorite ? '* ' : ''}Line ${displayNum} (${lineType})">${isFavorite ? '* ' : ''}${displayNum}-${lineType}</td>`;
+                    title="${isFavorite ? '* ' : ''}Line ${displayNum} (${lineType})">${isFavorite ? '* ' : ''}${displayNum}-${lineType}${bidderLabelHTML(lineKey)}</td>`;
 
                 let cellDate = new Date(startDate);
                 let dayIndex = 0;
@@ -898,6 +915,7 @@
                 <div><strong>Date:</strong> ${dateDisplay}</div>
                 ${holidayName ? `<div style="color:#FFD700;"><strong>Holiday:</strong> ${holidayName}</div>` : ''}
                 <div><strong>Shift:</strong> ${shift}</div>
+                ${takenLoaded ? `<div><strong>Bid by:</strong> ${lineBidder(lineKey) ? escHtml(lineBidder(lineKey)) : '<span style="color:#4ade80;">Available</span>'}</div>` : ''}
             `;
 
             currentTooltipLine = lineKey;
@@ -942,6 +960,59 @@
         // ---- Lines already picked in the bid (refreshed while the page is open) ----
         let takenLines = new Set();
         let takenLoaded = false;
+        let lineToPerson = {};     // lineKey -> seniority key (g1-3 / g2-14)
+        let seniorityNames = {};   // seniority key -> name
+        let seniorityLoaded = false;
+
+        function escHtml(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+        async function loadSeniorityNames() {
+            try {
+                const path = (typeof BidYearIntegration !== 'undefined' && BidYearIntegration.getSeniorityPath)
+                    ? BidYearIntegration.getSeniorityPath()
+                    : '/seniority.json';
+                const r = await fetch(`${BID_CONFIG.getFirebaseUrl()}${path}`, { cache: 'no-store' });
+                const data = r.ok ? await r.json() : null;
+                const names = {};
+                if (data && !data.cleared) {
+                    (data.GROUP1 || []).forEach(p => { if (p) names['g1-' + p.nbr] = p.name; });
+                    (data.GROUP2 || []).forEach(p => { if (p) names['g2-' + p.nbr] = p.name; });
+                }
+                seniorityNames = names;
+                seniorityLoaded = true;
+            } catch (e) {
+                console.warn('[YearTimeline] Could not load seniority names:', e);
+            }
+        }
+
+        // Name of whoever bid this line ('' if nobody yet)
+        function lineBidder(lineKey) {
+            const k = lineToPerson[String(lineKey)];
+            if (!k) return '';
+            return seniorityNames[k] || 'Taken';
+        }
+
+        function bidderLabelHTML(lineKey) {
+            if (!takenLoaded) return '<span class="bidder wait">&nbsp;</span>';
+            const who = lineBidder(lineKey);
+            return who
+                ? `<span class="bidder" title="Bid by ${escHtml(who)}">${escHtml(who)}</span>`
+                : '<span class="bidder open">Available</span>';
+        }
+
+        // Update the names under each line without rebuilding the whole timeline
+        function updateLineLabels() {
+            document.querySelectorAll('tbody td.line-header[data-line]').forEach(td => {
+                const key = td.getAttribute('data-line');
+                const old = td.querySelector('.bidder');
+                const tmp = document.createElement('span');
+                tmp.innerHTML = bidderLabelHTML(key);
+                if (old) old.replaceWith(tmp.firstChild); else td.appendChild(tmp.firstChild);
+                const who = lineBidder(key);
+                const base = (td.getAttribute('title') || '').split(' - ')[0];
+                td.setAttribute('title', base + (takenLoaded ? (who ? ' - bid by ' + who : ' - Available') : ''));
+            });
+        }
 
         async function loadTakenLines() {
             try {
@@ -952,11 +1023,15 @@
                 const data = r.ok ? await r.json() : null;
                 const a = (data && data.assignments) || {};
                 takenLines = new Set(Object.values(a).filter(Boolean).map(String));
+                const map = {};
+                Object.entries(a).forEach(([who, line]) => { if (line) map[String(line)] = who; });
+                lineToPerson = map;
                 takenLoaded = true;
             } catch (e) {
                 console.warn('[YearTimeline] Could not load bid picks:', e);
             }
             updateOpenCounts();
+            updateLineLabels();
         }
 
         function isLineTaken(lineKey) {
@@ -976,6 +1051,7 @@
         }
 
         async function refreshTakenLines() {
+            if (!seniorityLoaded || !Object.keys(seniorityNames).length) await loadSeniorityNames();
             await loadTakenLines();
             const f = document.getElementById('lineFilter').value;
             if (f === 'ssom-open' || f === 'som-open') applyFilters();
@@ -1133,6 +1209,7 @@
 
                 // Which lines are already picked; refresh every 60 seconds so
                 // picked lines drop off the "Not Bid Yet" views as the bid goes on
+                await loadSeniorityNames();
                 await loadTakenLines();
                 setInterval(refreshTakenLines, 60000);
                 document.addEventListener('visibilitychange', () => {
