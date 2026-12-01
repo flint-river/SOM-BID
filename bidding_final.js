@@ -3486,7 +3486,12 @@ function isLineConfirmed(lineNbr) {
                 '.search{display:flex;align-items:center;gap:10px;max-width:1100px;background:#fff;border:3px solid #7c3aed;border-radius:10px;padding:6px 14px;margin:12px 0 6px;box-shadow:0 0 0 4px rgba(124,58,237,.25);}' +
                 '.search .sicon{font-size:22px;}.search input{flex:1;border:none;outline:none;font-size:20px;padding:8px 4px;color:#111827;background:transparent;}' +
                 '#qcount{font-size:13px;color:#4b5563;white-space:nowrap;}mark{background:#fde047;color:#000;border-radius:2px;padding:0 1px;}' +
-                '@media print{.search{display:none}}';
+                '.qclear{background:#7c3aed;color:#fff;border:none;border-radius:6px;padding:7px 14px;font-size:14px;font-weight:bold;cursor:pointer;}' +
+                '.t tr.r.isopen td{background:#1e3a5f;}.t tr.r.isopen td:first-child{box-shadow:inset 4px 0 0 #facc15;}' +
+                '.calbar{display:flex;gap:10px;align-items:center;margin:4px 0 6px;font-size:13px;}' +
+                '.back{background:#facc15;color:#111827;border:none;border-radius:6px;padding:7px 14px;font-size:13px;font-weight:bold;cursor:pointer;}' +
+                '.hint{font-size:12px;color:#9ca3af;}' +
+                '@media print{.search,.back{display:none}}';
             var sorts = '<button data-v="most" class="on">Most together</button><button data-v="least">Least together</button>' +
                 (wi ? '<button data-v="chg">Biggest change</button>' : '') + '<button data-v="line">Line number</button>';
             return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>' + css + '</style></head><body>' +
@@ -3495,7 +3500,7 @@ function isLineConfirmed(lineNbr) {
                 '<div class="sub" id="hdr"></div>' +
                 (wi ? '<div class="warn">Numbers show <b>as bid &rarr; with the what-if</b>. Everyone else is shown as bid. Nothing here is saved or shared.</div>'
                     : '<div class="warn">&#9888;&#65039; This is based on the lines <b>as bid</b>. It can\'t know about swaps, vacation, trades or anything else people do later, so real life will be different.</div>') +
-                '<div class="search"><span class="sicon">&#128269;</span><input id="q" type="search" autocomplete="off" placeholder="Search for a name or line number..." aria-label="Search for a name or line number"><span id="qcount"></span></div>' +
+                '<div class="search"><span class="sicon">&#128269;</span><input id="q" type="search" autocomplete="off" placeholder="Search for a name or line number..." aria-label="Search for a name or line number"><span id="qcount"></span><button id="qclear" class="qclear" style="display:none">&#10005; Clear</button></div>' +
                 '<div class="bar">Show: ' + seg('typ') + ' &nbsp; Sort: <span class="seg" id="srt">' + sorts + '</span>' +
                 (data.noLinks ? '' : ' <button class="pbtn" id="gridBtn">&#128101; Who Works With Whom grid</button>') +
                 ' <button class="pbtn" onclick="window.print()">&#128424; Print</button></div>' +
@@ -3539,7 +3544,7 @@ function isLineConfirmed(lineNbr) {
                     if (idx[mk] === undefined) { idx[mk] = byMonth.length; byMonth.push({ m: +p[1] - 1, cells: [] }); }
                     byMonth[idx[mk]].cells[+p[2]] = i;
                 });
-                var h = '<div class="cal"><table>';
+                var h = '<div class="cal"><div class="calbar"><button class="back" data-back="1">&#9664; Back to everyone</button><b>Days you work with Line ' + esc(r.num) + ' ' + r.desc + (r.by ? ' (' + esc(r.by) + ')' : '') + '</b></div><table>';
                 byMonth.forEach(function (mo) {
                     h += '<tr><th>' + MON[mo.m] + '</th>';
                     for (var d = 1; d <= 31; d++) {
@@ -3550,7 +3555,7 @@ function isLineConfirmed(lineNbr) {
                     }
                     h += '</tr>';
                 });
-                return h + '</table>' + (D.noLinks ? '' : '<a href="#" data-open="' + r.k + '">Open Line ' + esc(r.num) + '\'s own Who I Work With page</a>') + '</div>';
+                return h + '</table>' + (D.noLinks ? '' : '<a href="#" data-open="' + r.k + '">Open Line ' + esc(r.num) + '\'s own Who I Work With page (new tab)</a>') + '</div>';
             }
             function render() {
                 var rows = D.rows.filter(function (r) { return (typ === 'ALL' || r.desc === typ) && matches(r); });
@@ -3565,7 +3570,7 @@ function isLineConfirmed(lineNbr) {
                 var h = '';
                 rows.forEach(function (r) {
                     var pct = D.me.work ? Math.round(r.days / D.me.work * 100) : 0;
-                    h += '<tr class="r" data-k="' + r.k + '"><td><b>Line ' + hi(r.num) + '</b> <span style="color:#9ca3af;font-size:11px;">' + r.desc + '</span></td><td>' + who(r) + '</td>' +
+                    h += '<tr class="r' + (open[r.k] ? ' isopen' : '') + '" data-k="' + r.k + '" title="' + (open[r.k] ? 'Click to close' : 'Click to see the days you work together') + '"><td><b>Line ' + hi(r.num) + '</b> <span style="color:#9ca3af;font-size:11px;">' + r.desc + '</span></td><td>' + who(r) + '</td>' +
                         '<td>' + num(r, 'days') + ' <span style="color:#9ca3af;">(' + pct + '%)</span></td>' +
                         '<td' + (r.same ? '' : ' class="zero"') + '>' + (r.same || (r.b && r.b.same) ? num(r, 'same') : 'never') + (r.same === 0 && r.b && r.b.same ? ' <span class="zero">never</span>' : '') + '</td>' +
                         '<td>' + num(r, 'hours') + '<span class="meter"><i style="width:' + Math.round(r.hours / maxH * 100) + '%"></i></span></td>' +
@@ -3591,13 +3596,24 @@ function isLineConfirmed(lineNbr) {
             }
             segw('typ', function (v) { typ = v; });
             segw('srt', function (v) { srt = v; });
-            var qi = document.getElementById('q');
+            var qi = document.getElementById('q'), qc = document.getElementById('qclear');
+            function backToEveryone() {
+                open = {};
+                q = ''; qi.value = ''; qc.style.display = 'none';
+                render();
+                window.scrollTo(0, 0);
+                qi.focus();
+            }
             qi.addEventListener('input', function () {
                 q = qi.value.trim().toLowerCase();
+                qc.style.display = q ? '' : 'none';
+                open = {};
                 render();
                 var vis = document.querySelectorAll('#tb tr.r');
-                if (q && vis.length === 1 && !open[vis[0].getAttribute('data-k')]) { open[vis[0].getAttribute('data-k')] = true; render(); }
+                if (q && vis.length === 1) { open[vis[0].getAttribute('data-k')] = true; render(); }
             });
+            qi.addEventListener('keydown', function (e) { if (e.key === 'Escape') backToEveryone(); });
+            qc.addEventListener('click', backToEveryone);
             qi.focus();
             function openPage(builder, arg) {
                 var op = window.opener;
@@ -3611,8 +3627,14 @@ function isLineConfirmed(lineNbr) {
             document.getElementById('tb').addEventListener('click', function (e) {
                 var a = e.target.closest('[data-open]');
                 if (a) { e.preventDefault(); openPage('buildWhoIWorkWithHTML', a.getAttribute('data-open')); return; }
+                if (e.target.closest('[data-back]')) { backToEveryone(); return; }
                 var tr = e.target.closest('tr.r'); if (!tr) return;
-                var k = tr.getAttribute('data-k'); open[k] = !open[k]; render();
+                var k = tr.getAttribute('data-k'), was = !!open[k];
+                open = {};                       // one at a time: opening a line closes the last one
+                if (!was) open[k] = true;
+                render();
+                var row = document.querySelector('#tb tr.r[data-k="' + k + '"]');
+                if (row && !was) row.scrollIntoView({ block: 'nearest' });
             });
             var gb = document.getElementById('gridBtn');
             if (gb) gb.onclick = function () { openPage('buildWhoWorksWithWhomHTML'); };
