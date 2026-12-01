@@ -3287,9 +3287,368 @@ function isLineConfirmed(lineNbr) {
     }
 
     // =====================================================================
-    // WHO I WORK WITH / WHO WORKS WITH WHOM
+    // CREW LIBRARY - one self-contained copy of the "who works with whom"
+    // math, the Auto-Swap engine (same rules as Your Edit) and the plan
+    // reader. Used by the main page, the Who Works With Whom tab and the
+    // Your Edit page (each gets its own copy via crewLib.toString()).
+    // Nothing here reads or writes Firebase.
+    // =====================================================================
+    function crewLib() {
+        var OFF = ['--', '-', '', 'OFF', 'VAC', 'HOL', 'PPT', 'PTD', 'SW-OFF', 'SWAP-OFF', 'COMP-OFF'];
+        var RELIEF = 9;
+        function isOff(c) { return c === null || c === undefined || OFF.indexOf(String(c).trim().toUpperCase()) !== -1; }
+        // start hour of a 12-hour shift (null = off). Relief XX/XXX and anything without a time = 09:00
+        function startOf(c) {
+            if (isOff(c)) return null;
+            c = String(c).trim();
+            if (c.indexOf('XX') === 0) return RELIEF;
+            var m = c.match(/[EAMP]([0-9]{2})/);
+            return m ? parseInt(m[1], 10) : RELIEF;
+        }
+        // A vs B over the year (arrays of start hours, null = off)
+        function pairCore(A, B, holSet, wantDays) {
+            var n = A.length, days = 0, same = 0, hours = 0, hol = 0, st = wantDays ? [] : null;
+            for (var i = 0; i < n; i++) {
+                var a = A[i], b = B[i], both = a !== null && b !== null;
+                if (both) { days++; if (holSet && holSet[i]) hol++; }
+                var ov = 0;
+                if (a !== null) {
+                    var s1 = i * 24 + a;
+                    for (var j = i - 1; j <= i + 1; j++) {
+                        if (j < 0 || j >= n || B[j] === null) continue;
+                        var s2 = j * 24 + B[j];
+                        var o = Math.min(s1 + 12, s2 + 12) - Math.max(s1, s2);
+                        if (o > 0) ov += o;
+                    }
+                    hours += ov;
+                    if (ov >= 1) same++;
+                }
+                if (st) st.push(a !== null && ov >= 1 ? 'H' : both ? 'D' : a !== null ? 'm' : b !== null ? 't' : '.');
+            }
+            return { days: days, same: same, hours: hours, hol: hol, st: st ? st.join('') : '' };
+        }
+
+        // ---- Auto-Swap, same rules as Your Edit (patterns/days given as start hours) ----
+        function restOK(sa, sb) { if (sa === null || sb === null) return true; return 12 + sb - sa >= 8; }
+        function runs(daySet) {
+            var s = {}, out = [];
+            daySet.forEach(function (d) { s[d] = true; });
+            if (daySet.length === 12) return [daySet.slice().sort(function (a, b) { return a - b; })];
+            daySet.forEach(function (st) {
+                if (s[(st + 11) % 12]) return;
+                var r = [st], j = (st + 1) % 12;
+                while (s[j]) { r.push(j); j = (j + 1) % 12; }
+                out.push(r);
+            });
+            return out;
+        }
+        function patWork(p) { var w = []; for (var i = 0; i < 12; i++) if (p[i] !== null) w.push(i); return w; }
+        function blocks(p, n) { return runs(patWork(p)).filter(function (r) { return r.length === n; }); }
+        function cyclicRestOK(p) { for (var i = 0; i < 12; i++) if (!restOK(p[i], p[(i + 1) % 12])) return false; return true; }
+        function singleRun(p, len) { var r = runs(patWork(p)); return r.length === 1 && r[0].length === len; }
+        function allOff(p, idx) { return idx.every(function (i) { return p[i] === null; }); }
+        function swapOptions(mine, theirs) {
+            var out = [];
+            if (!mine || !theirs || mine.length !== 12 || theirs.length !== 12) return out;
+            blocks(mine, 3).forEach(function (X) {
+                blocks(theirs, 3).forEach(function (Y) {
+                    if (!allOff(mine, Y) || !allOff(theirs, X)) return;
+                    var nm = mine.slice(), nt = theirs.slice();
+                    X.forEach(function (i) { nm[i] = null; nt[i] = mine[i]; });
+                    Y.forEach(function (i) { nt[i] = null; nm[i] = theirs[i]; });
+                    if (singleRun(nm, 5) && singleRun(nt, 5) && cyclicRestOK(nm) && cyclicRestOK(nt)) out.push({ type: '57-3', give: X, take: Y });
+                });
+            });
+            blocks(mine, 2).forEach(function (X) {
+                blocks(theirs, 2).forEach(function (Y) {
+                    if (!allOff(mine, Y) || !allOff(theirs, X)) return;
+                    var nm = mine.slice(), nt = theirs.slice();
+                    X.forEach(function (i) { nm[i] = null; nt[i] = mine[i]; });
+                    Y.forEach(function (i) { nt[i] = null; nm[i] = theirs[i]; });
+                    if (singleRun(nm, 5) && singleRun(nt, 5) && cyclicRestOK(nm) && cyclicRestOK(nt)) out.push({ type: '57', give: X, take: Y });
+                    var both = runs(X.concat(Y));
+                    if (both.length === 1 && both[0].length === 4) {
+                        var m1 = mine.slice(), t2 = theirs.slice();
+                        Y.forEach(function (i) { m1[i] = theirs[i]; });
+                        X.forEach(function (i) { t2[i] = mine[i]; });
+                        if (cyclicRestOK(m1) && cyclicRestOK(t2)) out.push({ type: '2d', give: X, take: Y });
+                    }
+                });
+            });
+            var rank = { '57': 0, '57-3': 1, '2d': 2 };
+            out.sort(function (a, b) { return rank[a.type] - rank[b.type]; });
+            return out;
+        }
+        // Whole year (index 0 = Apr 1), "keep it even" on, like Your Edit's default
+        function buildSwap(myS, theirS, opt, meFirst) {
+            var total = myS.length, nm = myS.slice(), nt = theirS.slice();
+            var applied = [], skipped = [], cycles = Math.ceil(total / 12), turn = 0;
+            function onDates(arr, anchor, s) { return arr.map(function (p) { return s + anchor + ((p - anchor + 12) % 12); }); }
+            var runStart = opt.type === '2d' ? runs(opt.give.concat(opt.take))[0][0] : 0;
+            for (var k = 0; k < cycles; k++) {
+                var s = k * 12, takeIdx = [], giveIdx = [];
+                if (opt.type === '57' || opt.type === '57-3') {
+                    takeIdx = onDates(opt.take, opt.take[0], s);
+                    giveIdx = onDates(opt.give, opt.give[0], s);
+                } else if ((turn % 2 === 0) === meFirst) takeIdx = onDates(opt.take, runStart, s);
+                else giveIdx = onDates(opt.give, runStart, s);
+                var idxs = takeIdx.concat(giveIdx);
+                if (idxs.some(function (x) { return x < 0 || x >= total; })) continue;
+                if (opt.type === '2d') turn++;
+                var bad = false;
+                takeIdx.forEach(function (x) { if (nm[x] !== null || nt[x] === null) bad = true; });
+                giveIdx.forEach(function (x) { if (nm[x] === null || nt[x] !== null) bad = true; });
+                if (!bad) {
+                    var keepM = nm.slice(), keepT = nt.slice();
+                    takeIdx.forEach(function (x) { nm[x] = nt[x]; nt[x] = null; });
+                    giveIdx.forEach(function (x) { nt[x] = nm[x]; nm[x] = null; });
+                    idxs.forEach(function (x) {
+                        [x - 1, x].forEach(function (a) {
+                            if (bad || a < 0 || a + 1 >= total) return;
+                            if (!restOK(nm[a], nm[a + 1]) || !restOK(nt[a], nt[a + 1])) bad = true;
+                        });
+                    });
+                    if (bad) { nm = keepM; nt = keepT; }
+                }
+                if (bad) skipped.push(k + 1); else applied.push({ take: takeIdx, give: giveIdx });
+            }
+            var taken = 0, given = 0;
+            applied.forEach(function (a) { taken += a.take.length; given += a.give.length; });
+            if (opt.type === '2d' && taken !== given) {
+                for (var j = applied.length - 1; j >= 0; j--) {
+                    var a = applied[j];
+                    if ((taken > given && a.take.length) || (given > taken && a.give.length)) {
+                        a.take.forEach(function (x) { nt[x] = nm[x]; nm[x] = null; });
+                        a.give.forEach(function (x) { nm[x] = nt[x]; nt[x] = null; });
+                        applied.splice(j, 1);
+                        taken -= a.take.length; given -= a.give.length;
+                        break;
+                    }
+                }
+            }
+            return { my: nm, their: nt, applied: applied.length, skipped: skipped.length, taken: taken, given: given };
+        }
+
+        // A saved Your Edit plan -> { lineKey: { 'Y-M-D': code } } for your line and every partner line in it
+        function planOverrides(plan) {
+            var o = {};
+            if (!plan || !plan.line) return o;
+            o[plan.line] = {};
+            Object.keys(plan.days || {}).forEach(function (d) { o[plan.line][d] = plan.days[d]; });
+            (plan.partners || []).forEach(function (p) {
+                if (!p || !p.lineKey) return;
+                var m = o[p.lineKey] || (o[p.lineKey] = {});
+                Object.keys(p.edits || {}).forEach(function (d) { m[d] = p.edits[d]; });
+                Object.keys(p.swaps || {}).forEach(function (d) {
+                    var r = p.swaps[d];
+                    if (r) m[d] = r.dir === 'receive' ? 'SW-OFF' : 'SW-' + (r.shift || '');
+                });
+            });
+            return o;
+        }
+
+        function esc(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+        function baseCss() {
+            return 'body{font-family:Arial,sans-serif;background:#0f172a;color:#e5e7eb;margin:0;padding:16px 20px;}' +
+                'h1{margin:0 0 4px;color:#e94560;font-size:22px;}a{color:#93c5fd;}' +
+                '.sub{color:#9ca3af;font-size:13px;margin-bottom:6px;max-width:1100px;}' +
+                '.warn{background:#3b2f0b;border:1px solid #a16207;color:#fde68a;border-radius:6px;padding:7px 11px;font-size:12px;margin:8px 0 12px;max-width:1100px;}' +
+                '.wibanner{position:sticky;top:0;z-index:30;background:#7c3aed;color:#fff;font-weight:bold;border-radius:8px;padding:9px 14px;margin:8px 0 10px;max-width:1100px;box-shadow:0 4px 12px rgba(0,0,0,.4);}' +
+                '.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0 12px;}' +
+                '.seg{display:inline-flex;border:1px solid #334155;border-radius:6px;overflow:hidden;}' +
+                '.seg button{background:#16213e;color:#9ca3af;border:none;padding:6px 12px;font-size:12px;font-weight:bold;cursor:pointer;}' +
+                '.seg button+button{border-left:1px solid #334155;}.seg button.on{background:#7c3aed;color:#fff;}' +
+                '.st{font-size:11px;padding:2px 8px;border-radius:10px;font-weight:bold;white-space:nowrap;}' +
+                '.st.avail{background:#14532d;color:#86efac;}.st.taken{background:#334155;color:#f3f4f6;}' +
+                '.pbtn{padding:6px 12px;border:none;border-radius:6px;background:#475569;color:#fff;font-weight:bold;cursor:pointer;}' +
+                '@media print{body{background:#fff;color:#000}.bar,.pbtn{display:none}}';
+        }
+        function seg(id) {
+            return '<span class="seg" id="' + id + '"><button data-v="ALL" class="on">Both</button><button data-v="SSOM">SSOM</button><button data-v="SOM">SOM</button></span>';
+        }
+
+        // ---- the "Who I Work With" page for one line (as bid, or a what-if with before -> after) ----
+        function linePageDoc(data) {
+            var me = data.me, wi = !!data.wi;
+            var title = (wi ? 'WHAT-IF ' : '') + 'Who I Work With - Line ' + me.num + ' ' + me.desc;
+            var css = baseCss() +
+                'table.t{border-collapse:collapse;width:100%;max-width:1100px;font-size:13px;}' +
+                '.t th{background:#1e293b;color:#cbd5e1;text-align:left;padding:7px 8px;font-size:12px;position:sticky;top:' + (wi ? '44px' : '0') + ';}' +
+                '.t td{padding:6px 8px;border-bottom:1px solid #1e293b;}.t tr.r{cursor:pointer;}.t tr.r:hover td{background:#16213e;}' +
+                '.meter{display:inline-block;width:90px;height:8px;background:#1e293b;border-radius:4px;vertical-align:middle;margin-left:6px;overflow:hidden;}.meter i{display:block;height:100%;background:#22c55e;}' +
+                '.zero{color:#f87171;font-weight:bold;}.was{color:#9ca3af;}.up{color:#4ade80;font-weight:bold;}.dn2{color:#f87171;font-weight:bold;}' +
+                '.never{max-width:1100px;background:#1e293b;border:1px solid #334155;border-radius:8px;padding:10px 12px;margin:16px 0;}' +
+                '.never h3{margin:0 0 6px;font-size:15px;color:#fca5a5;}.chip{display:inline-block;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:3px 10px;margin:3px;font-size:12px;}' +
+                '.cal{margin:6px 0 10px;}.cal table{border-collapse:collapse;}.cal td{width:20px;height:16px;border:1px solid #0f172a;font-size:9px;text-align:center;color:#0f172a;}' +
+                '.cal th{font-size:10px;color:#9ca3af;padding-right:6px;text-align:right;font-weight:normal;}' +
+                '.dH{background:#16a34a;}.dD{background:#facc15;}.dm{background:#94a3b8;}.dt{background:#2563eb;}.dn{background:#111827;}.dx{background:transparent;border:none!important;}.hol{outline:2px solid #ef4444;outline-offset:-2px;}' +
+                '.key span{display:inline-block;width:12px;height:12px;vertical-align:middle;margin:0 4px 0 10px;border-radius:2px;}.key{font-size:12px;color:#9ca3af;}' +
+                '.search{display:flex;align-items:center;gap:10px;max-width:1100px;background:#fff;border:3px solid #7c3aed;border-radius:10px;padding:6px 14px;margin:12px 0 6px;box-shadow:0 0 0 4px rgba(124,58,237,.25);}' +
+                '.search .sicon{font-size:22px;}.search input{flex:1;border:none;outline:none;font-size:20px;padding:8px 4px;color:#111827;background:transparent;}' +
+                '#qcount{font-size:13px;color:#4b5563;white-space:nowrap;}mark{background:#fde047;color:#000;border-radius:2px;padding:0 1px;}' +
+                '@media print{.search{display:none}}';
+            var sorts = '<button data-v="most" class="on">Most together</button><button data-v="least">Least together</button>' +
+                (wi ? '<button data-v="chg">Biggest change</button>' : '') + '<button data-v="line">Line number</button>';
+            return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>' + css + '</style></head><body>' +
+                (wi ? '<div class="wibanner">&#129514; WHAT-IF: not real, only on your screen. ' + esc(data.wiNote || '') + '</div>' : '') +
+                '<h1>&#128101; ' + (wi ? 'Who Would I Work With' : 'Who I Work With') + ': Line ' + esc(me.num) + ' (' + esc(me.desc) + ')</h1>' +
+                '<div class="sub" id="hdr"></div>' +
+                (wi ? '<div class="warn">Numbers show <b>as bid &rarr; with the what-if</b>. Everyone else is shown as bid. Nothing here is saved or shared.</div>'
+                    : '<div class="warn">&#9888;&#65039; This is based on the lines <b>as bid</b>. It can\'t know about swaps, vacation, trades or anything else people do later, so real life will be different.</div>') +
+                '<div class="search"><span class="sicon">&#128269;</span><input id="q" type="search" autocomplete="off" placeholder="Search for a name or line number..." aria-label="Search for a name or line number"><span id="qcount"></span></div>' +
+                '<div class="bar">Show: ' + seg('typ') + ' &nbsp; Sort: <span class="seg" id="srt">' + sorts + '</span>' +
+                (data.noLinks ? '' : ' <button class="pbtn" id="gridBtn">&#128101; Who Works With Whom grid</button>') +
+                ' <button class="pbtn" onclick="window.print()">&#128424; Print</button></div>' +
+                '<div class="key">Click a line to see the days you work together' + (wi ? ' (with the what-if)' : '') + '.<span class="dH"></span>on duty at the same time<span class="dD"></span>both working, different hours<span class="dm"></span>only you<span class="dt"></span>only them<span class="dn"></span>both off</div><br>' +
+                '<table class="t"><thead><tr><th>Line</th><th>Bid by</th><th title="Days you are both working, any hours">Days together</th><th title="Your shifts that overlap theirs by at least 1 hour">Same hours</th><th title="Total hours you are both on duty at the same time">Hours together</th><th>Holidays together</th></tr></thead><tbody id="tb"></tbody></table>' +
+                '<div class="never" id="never"></div>' +
+                '<script>var D=' + JSON.stringify(data).replace(/</g, '\\u003c') + ';(' + linePageScript.toString() + ')();<\/script></body></html>';
+        }
+
+        // Runs inside that page
+        function linePageScript() {
+            var typ = 'ALL', srt = 'most', open = {}, q = '';
+            var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            function esc(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+            function hi(text) {
+                text = String(text == null ? '' : text);
+                if (!q) return esc(text);
+                var i = text.toLowerCase().indexOf(q);
+                return i === -1 ? esc(text) : esc(text.slice(0, i)) + '<mark>' + esc(text.slice(i, i + q.length)) + '</mark>' + esc(text.slice(i + q.length));
+            }
+            function matches(r) {
+                if (!q) return true;
+                var hay = (r.by || 'available') + ' | line ' + r.num + ' ' + r.desc + ' | ' + r.num + '-' + r.desc;
+                return hay.toLowerCase().indexOf(q) !== -1;
+            }
+            function who(r) { return r.by ? '<span class="st taken">' + hi(r.by) + '</span>' : '<span class="st avail">' + hi('Available') + '</span>'; }
+            function num(r, f) {
+                if (!r.b || r.b[f] === r[f]) return String(r[f]);
+                var d = r[f] - r.b[f];
+                return '<span class="was">' + r.b[f] + ' &rarr;</span> <b>' + r[f] + '</b> <span class="' + (d > 0 ? 'up' : 'dn2') + '">' + (d > 0 ? '&#9650;' + d : '&#9660;' + (-d)) + '</span>';
+            }
+            function chg(r) { return r.b ? Math.abs(r.hours - r.b.hours) + Math.abs(r.same - r.b.same) : 0; }
+            document.getElementById('hdr').innerHTML = D.year + '-' + (D.year + 1) + ' bid. Line ' + esc(D.me.num) + (D.me.by ? ' (bid by ' + esc(D.me.by) + ')' : '') +
+                ' works <b>' + D.me.work + ' days</b>' + (D.me.bwork !== undefined && D.me.bwork !== D.me.work ? ' (' + D.me.bwork + ' as bid)' : '') +
+                '. Here is every other SSOM and SOM line and how much of the year you are working together.';
+            var holSet = {}; D.hol.forEach(function (h) { holSet[h[0]] = h[1]; });
+            function cal(r) {
+                var byMonth = [], idx = {};
+                D.dates.forEach(function (ds, i) {
+                    var p = ds.split('-'), mk = p[0] + '-' + p[1];
+                    if (idx[mk] === undefined) { idx[mk] = byMonth.length; byMonth.push({ m: +p[1] - 1, cells: [] }); }
+                    byMonth[idx[mk]].cells[+p[2]] = i;
+                });
+                var h = '<div class="cal"><table>';
+                byMonth.forEach(function (mo) {
+                    h += '<tr><th>' + MON[mo.m] + '</th>';
+                    for (var d = 1; d <= 31; d++) {
+                        var i = mo.cells[d];
+                        if (i === undefined) { h += '<td class="dx"></td>'; continue; }
+                        var c = r.st.charAt(i), cls = c === 'H' ? 'dH' : c === 'D' ? 'dD' : c === 'm' ? 'dm' : c === 't' ? 'dt' : 'dn';
+                        h += '<td class="' + cls + (holSet[i] ? ' hol' : '') + '" title="' + MON[mo.m] + ' ' + d + (holSet[i] ? ' (' + esc(holSet[i]) + ')' : '') + '">' + d + '</td>';
+                    }
+                    h += '</tr>';
+                });
+                return h + '</table>' + (D.noLinks ? '' : '<a href="#" data-open="' + r.k + '">Open Line ' + esc(r.num) + '\'s own Who I Work With page</a>') + '</div>';
+            }
+            function render() {
+                var rows = D.rows.filter(function (r) { return (typ === 'ALL' || r.desc === typ) && matches(r); });
+                document.getElementById('qcount').textContent = q ? rows.length + (rows.length === 1 ? ' match' : ' matches') : '';
+                rows.sort(function (a, b) {
+                    if (srt === 'line') return (a.desc === b.desc ? 0 : a.desc === 'SSOM' ? -1 : 1) || (parseInt(a.num, 10) - parseInt(b.num, 10));
+                    if (srt === 'chg') return (chg(b) - chg(a)) || (b.hours - a.hours);
+                    var d = (b.hours - a.hours) || (b.days - a.days);
+                    return srt === 'least' ? -d : d;
+                });
+                var maxH = 1; D.rows.forEach(function (r) { if (r.hours > maxH) maxH = r.hours; });
+                var h = '';
+                rows.forEach(function (r) {
+                    var pct = D.me.work ? Math.round(r.days / D.me.work * 100) : 0;
+                    h += '<tr class="r" data-k="' + r.k + '"><td><b>Line ' + hi(r.num) + '</b> <span style="color:#9ca3af;font-size:11px;">' + r.desc + '</span></td><td>' + who(r) + '</td>' +
+                        '<td>' + num(r, 'days') + ' <span style="color:#9ca3af;">(' + pct + '%)</span></td>' +
+                        '<td' + (r.same ? '' : ' class="zero"') + '>' + (r.same || (r.b && r.b.same) ? num(r, 'same') : 'never') + (r.same === 0 && r.b && r.b.same ? ' <span class="zero">never</span>' : '') + '</td>' +
+                        '<td>' + num(r, 'hours') + '<span class="meter"><i style="width:' + Math.round(r.hours / maxH * 100) + '%"></i></span></td>' +
+                        '<td>' + num(r, 'hol') + '</td></tr>';
+                    if (open[r.k]) h += '<tr><td colspan="6">' + cal(r) + '</td></tr>';
+                });
+                document.getElementById('tb').innerHTML = h || '<tr><td colspan="6" style="color:#9ca3af;padding:14px;">' + (q ? 'Nobody matches &quot;' + esc(q) + '&quot;' + (typ !== 'ALL' ? ' in ' + typ + ' lines. Try Both.' : '. Check the spelling, or try just part of the name.') : 'No lines.') + '</td></tr>';
+                var pool = D.rows.filter(function (r) { return typ === 'ALL' || r.desc === typ; });
+                var never = pool.filter(function (r) { return r.same === 0; });
+                var rare = pool.filter(function (r) { return r.same > 0 && r.same <= Math.max(1, Math.round(D.me.work * 0.1)); });
+                function chips(a) { return a.length ? a.map(function (r) { return '<span class="chip">Line ' + esc(r.num) + ' ' + r.desc + ' &middot; ' + (r.by ? esc(r.by) : 'Available') + '</span>'; }).join('') : '<span style="color:#9ca3af;font-size:12px;">None</span>'; }
+                document.getElementById('never').innerHTML = '<h3>&#128683; Who you don\'t work with' + (D.wi ? ' (with the what-if)' : '') + '</h3>' +
+                    '<div style="font-size:12px;color:#9ca3af;margin-bottom:4px;"><b style="color:#e5e7eb;">Never at the same time</b> (your shifts never overlap theirs all year):</div>' + chips(never) +
+                    '<div style="font-size:12px;color:#9ca3af;margin:8px 0 4px;"><b style="color:#e5e7eb;">Rarely</b> (10% of your shifts or fewer):</div>' + chips(rare);
+            }
+            function segw(id, fn) {
+                var s = document.getElementById(id);
+                s.addEventListener('click', function (e) {
+                    var b = e.target.closest('button'); if (!b) return;
+                    [].forEach.call(s.querySelectorAll('button'), function (x) { x.classList.toggle('on', x === b); });
+                    fn(b.getAttribute('data-v')); render();
+                });
+            }
+            segw('typ', function (v) { typ = v; });
+            segw('srt', function (v) { srt = v; });
+            var qi = document.getElementById('q');
+            qi.addEventListener('input', function () {
+                q = qi.value.trim().toLowerCase();
+                render();
+                var vis = document.querySelectorAll('#tb tr.r');
+                if (q && vis.length === 1 && !open[vis[0].getAttribute('data-k')]) { open[vis[0].getAttribute('data-k')] = true; render(); }
+            });
+            qi.focus();
+            function openPage(builder, arg) {
+                var op = window.opener;
+                if (!op || op.closed || typeof op[builder] !== 'function') { alert('Go back to the main Polish Bid page and open this again. (The main page was closed or moved.)'); return; }
+                var html = op[builder](arg); if (!html) return;
+                var w = window.open('', '_blank');
+                if (!w) { alert('Your browser blocked the new tab. Allow pop-ups for this site and try again.'); return; }
+                try { w.opener = op; } catch (x) {}
+                w.document.open(); w.document.write(html); w.document.close();
+            }
+            document.getElementById('tb').addEventListener('click', function (e) {
+                var a = e.target.closest('[data-open]');
+                if (a) { e.preventDefault(); openPage('buildWhoIWorkWithHTML', a.getAttribute('data-open')); return; }
+                var tr = e.target.closest('tr.r'); if (!tr) return;
+                var k = tr.getAttribute('data-k'); open[k] = !open[k]; render();
+            });
+            var gb = document.getElementById('gridBtn');
+            if (gb) gb.onclick = function () { openPage('buildWhoWorksWithWhomHTML'); };
+            render();
+        }
+
+        // Build line-page data for line index `mi` from start arrays (base = as bid, cur = what-if; cur may equal base)
+        function lineData(lines, base, cur, mi, dates, holIdx, holNames, year, wi, wiNote, noLinks) {
+            var holSet = {}; holIdx.forEach(function (i) { holSet[i] = true; });
+            var me = lines[mi], work = 0, bwork = 0;
+            cur[mi].forEach(function (x) { if (x !== null) work++; });
+            base[mi].forEach(function (x) { if (x !== null) bwork++; });
+            var rows = [];
+            lines.forEach(function (o, j) {
+                if (j === mi) return;
+                var p = pairCore(cur[mi], cur[j], holSet, true);
+                var r = { k: o.k, num: o.num, desc: o.desc, by: o.by || '', days: p.days, same: p.same, hours: p.hours, hol: p.hol, st: p.st };
+                if (wi) { var b = pairCore(base[mi], base[j], holSet, false); r.b = { days: b.days, same: b.same, hours: b.hours, hol: b.hol }; }
+                rows.push(r);
+            });
+            return {
+                me: { k: me.k, num: me.num, desc: me.desc, work: work, bwork: wi ? bwork : undefined, by: me.by || '' },
+                rows: rows, dates: dates, hol: holIdx.map(function (i) { return [i, holNames[dates[i]]]; }), year: year,
+                wi: !!wi, wiNote: wiNote || '', noLinks: !!noLinks
+            };
+        }
+
+        return { OFF: OFF, isOff: isOff, startOf: startOf, pairCore: pairCore, swapOptions: swapOptions, buildSwap: buildSwap,
+            planOverrides: planOverrides, linePageDoc: linePageDoc, lineData: lineData, esc: esc, baseCss: baseCss, seg: seg, runs: runs };
+    }
+    const CREW = crewLib();
+
+    // =====================================================================
+    // WHO I WORK WITH / WHO WORKS WITH WHOM (main page side)
     // Based on the lines AS BID for the full year (May changes and seasonal
-    // desks included). 12-hour shifts; relief XX/XXX counted from 09:00.
+    // desks included). What-ifs happen only in the opened tab.
     // =====================================================================
     let crewCache = null;
     window.addEventListener('patternsLoaded', function () { crewCache = null; });
@@ -3312,216 +3671,36 @@ function isLineConfirmed(lineNbr) {
         order.forEach(function (l) {
             const cal = ALL_LINES_CALENDAR[l.lineNbr];
             if (!cal) return;
-            const start = dates.map(function (ds) {
-                const day = cal.days[ds];
-                const code = day ? day.s : null;
-                if (!code || code === '--' || code === '-') return null;
-                const h = getShiftStartHour(code);
-                return h === null ? RELIEF_START_HOUR : h;
-            });
+            const start = dates.map(function (ds) { const day = cal.days[ds]; return CREW.startOf(day ? day.s : null); });
+            const pat = [];
+            for (let i = 0; i < 12; i++) pat.push(CREW.startOf(l.days[i]));
             const work = start.filter(function (x) { return x !== null; }).length;
-            lines.push({ key: l.lineNbr, num: String(l.lineNumber || getDisplayNumber(l.lineNbr)), desc: l.lineDesc, start: start, work: work });
+            lines.push({ key: l.lineNbr, num: String(l.lineNumber || getDisplayNumber(l.lineNbr)), desc: l.lineDesc, start: start, pat: pat, work: work });
         });
         crewCache = { bidYear: bidYear, dates: dates, holIdx: holIdx, holNames: H, lines: lines };
         return crewCache;
     }
 
-    // A vs B over the year. hours = total hours on duty at the same time (same for both sides).
-    // same = how many of A's shifts overlap one of B's by at least an hour. st = one letter per day for A's view.
     function crewPair(A, B, holIdx, wantDays) {
-        const n = A.start.length, isHol = {};
-        holIdx.forEach(function (i) { isHol[i] = true; });
-        let days = 0, same = 0, hours = 0, hol = 0, st = wantDays ? [] : null;
-        for (let i = 0; i < n; i++) {
-            const a = A.start[i], b = B.start[i];
-            const both = a !== null && b !== null;
-            if (both) { days++; if (isHol[i]) hol++; }
-            let ov = 0;
-            if (a !== null) {
-                const s1 = i * 24 + a;
-                for (let j = i - 1; j <= i + 1; j++) {
-                    if (j < 0 || j >= n || B.start[j] === null) continue;
-                    const s2 = j * 24 + B.start[j];
-                    const o = Math.min(s1 + 12, s2 + 12) - Math.max(s1, s2);
-                    if (o > 0) ov += o;
-                }
-                hours += ov;
-                if (ov >= 1) same++;
-            }
-            if (st) st.push(a !== null && ov >= 1 ? 'H' : both ? 'D' : a !== null ? 'm' : b !== null ? 't' : '.');
-        }
-        return { days: days, same: same, hours: hours, hol: hol, st: st ? st.join('') : '' };
+        const holSet = {};
+        holIdx.forEach(function (i) { holSet[i] = true; });
+        return CREW.pairCore(A.start, B.start, holSet, wantDays);
     }
 
-    function crewEsc(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+    function crewEsc(t) { return CREW.esc(t); }
 
-    const CREW_CSS = 'body{font-family:Arial,sans-serif;background:#0f172a;color:#e5e7eb;margin:0;padding:16px 20px;}' +
-        'h1{margin:0 0 4px;color:#e94560;font-size:22px;}a{color:#93c5fd;}' +
-        '.sub{color:#9ca3af;font-size:13px;margin-bottom:6px;max-width:1100px;}' +
-        '.warn{background:#3b2f0b;border:1px solid #a16207;color:#fde68a;border-radius:6px;padding:7px 11px;font-size:12px;margin:8px 0 12px;max-width:1100px;}' +
-        '.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0 12px;}' +
-        '.seg{display:inline-flex;border:1px solid #334155;border-radius:6px;overflow:hidden;}' +
-        '.seg button{background:#16213e;color:#9ca3af;border:none;padding:6px 12px;font-size:12px;font-weight:bold;cursor:pointer;}' +
-        '.seg button+button{border-left:1px solid #334155;}.seg button.on{background:#7c3aed;color:#fff;}' +
-        '.st{font-size:11px;padding:2px 8px;border-radius:10px;font-weight:bold;white-space:nowrap;}' +
-        '.st.avail{background:#14532d;color:#86efac;}.st.taken{background:#334155;color:#f3f4f6;}' +
-        '.pbtn{padding:6px 12px;border:none;border-radius:6px;background:#475569;color:#fff;font-weight:bold;cursor:pointer;}' +
-        '@media print{body{background:#fff;color:#000}.bar,.pbtn{display:none}}';
-
-    function crewSeg(id) {
-        return '<span class="seg" id="' + id + '"><button data-v="ALL" class="on">Both</button><button data-v="SSOM">SSOM</button><button data-v="SOM">SOM</button></span>';
-    }
-
-    // ---------- one line ----------
+    // ---------- one line (as bid) ----------
     function buildWhoIWorkWithHTML(lineKey) {
         const C = crewData();
-        const me = C.lines.find(function (l) { return l.key === lineKey; });
-        if (!me) return null;
+        const mi = C.lines.findIndex(function (l) { return l.key === lineKey; });
+        if (mi < 0) return null;
         const bidders = getLineToBidder();
-        const rows = C.lines.filter(function (l) { return l.key !== lineKey; }).map(function (o) {
-            const p = crewPair(me, o, C.holIdx, true);
-            return { k: o.key, num: o.num, desc: o.desc, by: bidders[o.key] || '', days: p.days, same: p.same, hours: p.hours, hol: p.hol, st: p.st };
-        });
-        const data = { me: { k: me.key, num: me.num, desc: me.desc, work: me.work, by: bidders[me.key] || '' }, rows: rows, dates: C.dates, hol: C.holIdx.map(function (i) { return [i, C.holNames[C.dates[i]]]; }), year: C.bidYear };
-        const title = 'Who I Work With - Line ' + me.num + ' ' + me.desc;
-        const css = CREW_CSS +
-            'table.t{border-collapse:collapse;width:100%;max-width:1100px;font-size:13px;}' +
-            '.t th{background:#1e293b;color:#cbd5e1;text-align:left;padding:7px 8px;font-size:12px;position:sticky;top:0;}' +
-            '.t td{padding:6px 8px;border-bottom:1px solid #1e293b;}.t tr.r{cursor:pointer;}.t tr.r:hover td{background:#16213e;}' +
-            '.meter{display:inline-block;width:90px;height:8px;background:#1e293b;border-radius:4px;vertical-align:middle;margin-left:6px;overflow:hidden;}.meter i{display:block;height:100%;background:#22c55e;}' +
-            '.zero{color:#f87171;font-weight:bold;}.taken td{opacity:.9}' +
-            '.never{max-width:1100px;background:#1e293b;border:1px solid #334155;border-radius:8px;padding:10px 12px;margin:16px 0;}' +
-            '.never h3{margin:0 0 6px;font-size:15px;color:#fca5a5;}.chip{display:inline-block;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:3px 10px;margin:3px;font-size:12px;}' +
-            '.cal{margin:6px 0 10px;}.cal table{border-collapse:collapse;}.cal td{width:20px;height:16px;border:1px solid #0f172a;font-size:9px;text-align:center;color:#0f172a;}' +
-            '.cal th{font-size:10px;color:#9ca3af;padding-right:6px;text-align:right;font-weight:normal;}' +
-            '.dH{background:#16a34a;}.dD{background:#facc15;}.dm{background:#94a3b8;}.dt{background:#2563eb;}.dn{background:#111827;}.dx{background:transparent;border:none!important;}.hol{outline:2px solid #ef4444;outline-offset:-2px;}' +
-            '.key span{display:inline-block;width:12px;height:12px;vertical-align:middle;margin:0 4px 0 10px;border-radius:2px;}.key{font-size:12px;color:#9ca3af;}' +
-            '.search{display:flex;align-items:center;gap:10px;max-width:1100px;background:#fff;border:3px solid #7c3aed;border-radius:10px;padding:6px 14px;margin:12px 0 6px;box-shadow:0 0 0 4px rgba(124,58,237,.25);}' +
-            '.search .sicon{font-size:22px;}.search input{flex:1;border:none;outline:none;font-size:20px;padding:8px 4px;color:#111827;background:transparent;}' +
-            '#qcount{font-size:13px;color:#4b5563;white-space:nowrap;}mark{background:#fde047;color:#000;border-radius:2px;padding:0 1px;}' +
-            '@media print{.search{display:none}}';
-        const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + crewEsc(title) + '</title><style>' + css + '</style></head><body>' +
-            '<h1>&#128101; Who I Work With: Line ' + crewEsc(me.num) + ' (' + crewEsc(me.desc) + ')</h1>' +
-            '<div class="sub" id="hdr"></div>' +
-            '<div class="warn">&#9888;&#65039; This is based on the lines <b>as bid</b>. It can\'t know about swaps, vacation, trades or anything else people do later, so real life will be different.</div>' +
-            '<div class="search"><span class="sicon">&#128269;</span><input id="q" type="search" autocomplete="off" placeholder="Search for a name or line number..." aria-label="Search for a name or line number"><span id="qcount"></span></div>' +
-            '<div class="bar">Show: ' + crewSeg('typ') +
-            ' &nbsp; Sort: <span class="seg" id="srt"><button data-v="most" class="on">Most together</button><button data-v="least">Least together</button><button data-v="line">Line number</button></span>' +
-            ' <button class="pbtn" id="gridBtn">&#128101; Who Works With Whom grid</button> <button class="pbtn" onclick="window.print()">&#128424; Print</button></div>' +
-            '<div class="key">Click a line to see the days you work together.<span class="dH"></span>on duty at the same time<span class="dD"></span>both working, different hours<span class="dm"></span>only you<span class="dt"></span>only them<span class="dn"></span>both off</div><br>' +
-            '<table class="t"><thead><tr><th>Line</th><th>Bid by</th><th title="Days you are both working, any hours">Days together</th><th title="Your shifts that overlap theirs by at least 1 hour">Same hours</th><th title="Total hours you are both on duty at the same time">Hours together</th><th>Holidays together</th></tr></thead><tbody id="tb"></tbody></table>' +
-            '<div class="never" id="never"></div>' +
-            '<script>var D=' + JSON.stringify(data).replace(/</g, '\\u003c') + ';(' + crewLinePageScript.toString() + ')();<\/script></body></html>';
-        return doc;
+        const L = C.lines.map(function (l) { return { k: l.key, num: l.num, desc: l.desc, by: bidders[l.key] || '' }; });
+        const S = C.lines.map(function (l) { return l.start; });
+        return CREW.linePageDoc(CREW.lineData(L, S, S, mi, C.dates, C.holIdx, C.holNames, C.bidYear, false, '', false));
     }
 
-    // Runs inside the "Who I Work With" tab (no access to the main page's variables except through window.opener)
-    function crewLinePageScript() {
-        var typ = 'ALL', srt = 'most', open = {}, q = '';
-        var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-        function esc(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
-        function hi(text) {
-            text = String(text == null ? '' : text);
-            if (!q) return esc(text);
-            var i = text.toLowerCase().indexOf(q);
-            return i === -1 ? esc(text) : esc(text.slice(0, i)) + '<mark>' + esc(text.slice(i, i + q.length)) + '</mark>' + esc(text.slice(i + q.length));
-        }
-        function matches(r) {
-            if (!q) return true;
-            var hay = (r.by || 'available') + ' | line ' + r.num + ' ' + r.desc + ' | ' + r.num + '-' + r.desc;
-            return hay.toLowerCase().indexOf(q) !== -1;
-        }
-        function who(r) { return r.by ? '<span class="st taken">' + hi(r.by) + '</span>' : '<span class="st avail">' + hi('Available') + '</span>'; }
-        document.getElementById('hdr').innerHTML = D.year + '-' + (D.year + 1) + ' bid. Line ' + esc(D.me.num) + (D.me.by ? ' (bid by ' + esc(D.me.by) + ')' : '') +
-            ' works <b>' + D.me.work + ' days</b>. Here is every other SSOM and SOM line and how much of the year you are working together.';
-        var holSet = {}; D.hol.forEach(function (h) { holSet[h[0]] = h[1]; });
-        function cal(r) {
-            var byMonth = [], idx = {};
-            D.dates.forEach(function (ds, i) {
-                var p = ds.split('-'), mk = p[0] + '-' + p[1];
-                if (idx[mk] === undefined) { idx[mk] = byMonth.length; byMonth.push({ m: +p[1] - 1, cells: [] }); }
-                byMonth[idx[mk]].cells[+p[2]] = i;
-            });
-            var h = '<div class="cal"><table>';
-            byMonth.forEach(function (mo) {
-                h += '<tr><th>' + MON[mo.m] + '</th>';
-                for (var d = 1; d <= 31; d++) {
-                    var i = mo.cells[d];
-                    if (i === undefined) { h += '<td class="dx"></td>'; continue; }
-                    var c = r.st.charAt(i), cls = c === 'H' ? 'dH' : c === 'D' ? 'dD' : c === 'm' ? 'dm' : c === 't' ? 'dt' : 'dn';
-                    h += '<td class="' + cls + (holSet[i] ? ' hol' : '') + '" title="' + MON[mo.m] + ' ' + d + (holSet[i] ? ' (' + esc(holSet[i]) + ')' : '') + '">' + d + '</td>';
-                }
-                h += '</tr>';
-            });
-            return h + '</table><a href="#" data-open="' + r.k + '">Open Line ' + esc(r.num) + '\'s own Who I Work With page</a></div>';
-        }
-        function render() {
-            var rows = D.rows.filter(function (r) { return (typ === 'ALL' || r.desc === typ) && matches(r); });
-            document.getElementById('qcount').textContent = q ? rows.length + (rows.length === 1 ? ' match' : ' matches') : '';
-            rows.sort(function (a, b) {
-                if (srt === 'line') return (a.desc === b.desc ? 0 : a.desc === 'SSOM' ? -1 : 1) || (parseInt(a.num, 10) - parseInt(b.num, 10));
-                var d = (b.hours - a.hours) || (b.days - a.days);
-                return srt === 'least' ? -d : d;
-            });
-            var maxH = 1; D.rows.forEach(function (r) { if (r.hours > maxH) maxH = r.hours; });
-            var h = '';
-            rows.forEach(function (r) {
-                var pct = D.me.work ? Math.round(r.days / D.me.work * 100) : 0;
-                h += '<tr class="r" data-k="' + r.k + '"><td><b>Line ' + hi(r.num) + '</b> <span style="color:#9ca3af;font-size:11px;">' + r.desc + '</span></td><td>' + who(r) + '</td>' +
-                    '<td>' + r.days + ' <span style="color:#9ca3af;">(' + pct + '%)</span></td>' +
-                    '<td' + (r.same ? '' : ' class="zero"') + '>' + (r.same ? r.same : 'never') + '</td>' +
-                    '<td>' + r.hours + '<span class="meter"><i style="width:' + Math.round(r.hours / maxH * 100) + '%"></i></span></td>' +
-                    '<td>' + r.hol + '</td></tr>';
-                if (open[r.k]) h += '<tr><td colspan="6">' + cal(r) + '</td></tr>';
-            });
-            document.getElementById('tb').innerHTML = h || '<tr><td colspan="6" style="color:#9ca3af;padding:14px;">' + (q ? 'Nobody matches &quot;' + esc(q) + '&quot;' + (typ !== 'ALL' ? ' in ' + typ + ' lines. Try Both.' : '. Check the spelling, or try just part of the name.') : 'No lines.') + '</td></tr>';
-            var pool = D.rows.filter(function (r) { return typ === 'ALL' || r.desc === typ; });
-            var never = pool.filter(function (r) { return r.same === 0; });
-            var rare = pool.filter(function (r) { return r.same > 0 && r.same <= Math.max(1, Math.round(D.me.work * 0.1)); });
-            function chips(a) { return a.length ? a.map(function (r) { return '<span class="chip">Line ' + esc(r.num) + ' ' + r.desc + ' &middot; ' + (r.by ? esc(r.by) : 'Available') + '</span>'; }).join('') : '<span style="color:#9ca3af;font-size:12px;">None</span>'; }
-            document.getElementById('never').innerHTML = '<h3>&#128683; Who you don\'t work with</h3>' +
-                '<div style="font-size:12px;color:#9ca3af;margin-bottom:4px;"><b style="color:#e5e7eb;">Never at the same time</b> (your shifts never overlap theirs all year):</div>' + chips(never) +
-                '<div style="font-size:12px;color:#9ca3af;margin:8px 0 4px;"><b style="color:#e5e7eb;">Rarely</b> (10% of your shifts or fewer):</div>' + chips(rare);
-        }
-        function seg(id, fn) {
-            var s = document.getElementById(id);
-            s.addEventListener('click', function (e) {
-                var b = e.target.closest('button'); if (!b) return;
-                [].forEach.call(s.querySelectorAll('button'), function (x) { x.classList.toggle('on', x === b); });
-                fn(b.getAttribute('data-v')); render();
-            });
-        }
-        seg('typ', function (v) { typ = v; });
-        seg('srt', function (v) { srt = v; });
-        var qi = document.getElementById('q');
-        qi.addEventListener('input', function () {
-            q = qi.value.trim().toLowerCase();
-            // one match: open its calendar right away
-            render();
-            var vis = document.querySelectorAll('#tb tr.r');
-            if (q && vis.length === 1 && !open[vis[0].getAttribute('data-k')]) { open[vis[0].getAttribute('data-k')] = true; render(); }
-        });
-        qi.focus();
-        function openPage(builder, arg) {
-            var op = window.opener;
-            if (!op || op.closed || typeof op[builder] !== 'function') { alert('Go back to the main Polish Bid page and open this again. (The main page was closed or moved.)'); return; }
-            var html = op[builder](arg); if (!html) return;
-            var w = window.open('', '_blank');
-            if (!w) { alert('Your browser blocked the new tab. Allow pop-ups for this site and try again.'); return; }
-            try { w.opener = op; } catch (x) {}
-            w.document.open(); w.document.write(html); w.document.close();
-        }
-        document.getElementById('tb').addEventListener('click', function (e) {
-            var a = e.target.closest('[data-open]');
-            if (a) { e.preventDefault(); openPage('buildWhoIWorkWithHTML', a.getAttribute('data-open')); return; }
-            var tr = e.target.closest('tr.r'); if (!tr) return;
-            var k = tr.getAttribute('data-k'); open[k] = !open[k]; render();
-        });
-        document.getElementById('gridBtn').onclick = function () { openPage('buildWhoWorksWithWhomHTML'); };
-        render();
-    }
-
-    // ---------- everyone vs everyone ----------
+    // ---------- everyone vs everyone (+ private what-if panel) ----------
     function buildWhoWorksWithWhomHTML() {
         const C = crewData();
         const bidders = getLineToBidder();
@@ -3536,8 +3715,14 @@ function isLineConfirmed(lineNbr) {
                 same[i][j] = p.same; same[j][i] = q.same;
             }
         }
-        const data = { year: C.bidYear, lines: L.map(function (l) { return { k: l.key, num: l.num, desc: l.desc, work: l.work, by: bidders[l.key] || '' }; }), hours: hours, days: days, same: same };
-        const css = CREW_CSS +
+        const holNames = {};
+        C.holIdx.forEach(function (i) { holNames[C.dates[i]] = C.holNames[C.dates[i]]; });
+        const data = {
+            year: C.bidYear, dates: C.dates, holIdx: C.holIdx, holNames: holNames,
+            lines: L.map(function (l) { return { k: l.key, num: l.num, desc: l.desc, work: l.work, by: bidders[l.key] || '', start: l.start, pat: l.pat }; }),
+            hours: hours, days: days, same: same
+        };
+        const css = CREW.baseCss() +
             '.wrap{overflow:auto;max-height:calc(100vh - 190px);border:1px solid #334155;border-radius:6px;}' +
             'table.g{border-collapse:separate;border-spacing:0;font-size:10px;}' +
             '.g th,.g td{border-right:1px solid #0f172a;border-bottom:1px solid #0f172a;}' +
@@ -3549,26 +3734,94 @@ function isLineConfirmed(lineNbr) {
             '.g tbody th:hover{color:#93c5fd;text-decoration:underline;}' +
             '.g thead th.corner{left:0;z-index:3;}' +
             '.g td.self{background:#334155!important;}.g td.z{color:#f87171;}' +
+            '.g td.chg{outline:2px solid #facc15;outline-offset:-2px;}.g th.chgL{color:#facc15!important;}' +
             '.g .grpS{border-left:3px solid #e94560;}.g tr.grpT td,.g tr.grpT th{border-top:3px solid #e94560;}' +
             '.g tr:hover td,.g tr:hover th{filter:brightness(1.15);}' +
-            '#tip{position:fixed;pointer-events:none;background:#111827;border:1px solid #475569;border-radius:6px;padding:7px 10px;font-size:12px;display:none;z-index:10;max-width:320px;}' +
-            '.scale{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#9ca3af;}.scale i{display:inline-block;width:18px;height:12px;}';
-        const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Who Works With Whom - ' + C.bidYear + '-' + (C.bidYear + 1) + '</title><style>' + css + '</style></head><body>' +
+            '#tip{position:fixed;pointer-events:none;background:#111827;border:1px solid #475569;border-radius:6px;padding:7px 10px;font-size:12px;display:none;z-index:40;max-width:340px;}' +
+            '.scale{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#9ca3af;}.scale i{display:inline-block;width:18px;height:12px;}' +
+            '.wipanel{background:#1e1b4b;border:2px solid #7c3aed;border-radius:10px;padding:10px 14px;margin:6px 0 10px;max-width:1300px;}' +
+            '.wipanel h3{margin:0 0 6px;font-size:15px;color:#c4b5fd;}.wipanel select{background:#0f172a;color:#e5e7eb;border:1px solid #475569;border-radius:5px;padding:5px;font-size:12px;max-width:240px;}' +
+            '.wirow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0;font-size:12px;}' +
+            '.wbtn{padding:6px 11px;border:none;border-radius:6px;background:#7c3aed;color:#fff;font-weight:bold;cursor:pointer;font-size:12px;}.wbtn.gray{background:#475569;}.wbtn:disabled{opacity:.4;cursor:default;}' +
+            '.witem{display:flex;gap:8px;align-items:center;background:#0f172a;border:1px solid #334155;border-radius:6px;padding:5px 9px;margin:4px 0;font-size:12px;}' +
+            '.witem button{background:none;border:none;color:#f87171;font-size:15px;cursor:pointer;margin-left:auto;}' +
+            '.wimsg{font-size:12px;color:#fde68a;margin-top:4px;}';
+        return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Who Works With Whom - ' + C.bidYear + '-' + (C.bidYear + 1) + '</title><style>' + css + '</style></head><body>' +
+            '<div class="wibanner" id="wiBanner" style="display:none"></div>' +
             '<h1>&#128101; Who Works With Whom</h1>' +
             '<div class="sub">' + C.bidYear + '-' + (C.bidYear + 1) + ' bid. Every SSOM and SOM line against every other line. Darker green = more time together; red 0 = never at the same time. Hover a square for details. Click a line name for its own Who I Work With page.</div>' +
-            '<div class="warn">&#9888;&#65039; Based on the lines <b>as bid</b>. Swaps, vacation, trades and anything else people do later aren\'t known here.</div>' +
-            '<div class="bar">Show: ' + crewSeg('typ') +
+            '<div class="warn" id="asBidWarn">&#9888;&#65039; Based on the lines <b>as bid</b>. Swaps, vacation, trades and anything else people do later aren\'t known here. Try the <b>&#129514; What-if</b> button to see what swaps would change.</div>' +
+            '<div class="bar">Show: ' + CREW.seg('typ') +
             ' &nbsp; Measure: <span class="seg" id="met"><button data-v="same" class="on" title="How many of the row line\'s shifts overlap the column line\'s by at least 1 hour">Shifts together</button><button data-v="days">Days together</button><button data-v="hours">Hours together</button></span>' +
-            ' <span class="scale" id="scale"></span> <button class="pbtn" onclick="window.print()">&#128424; Print</button></div>' +
+            ' <span class="scale" id="scale"></span> <button class="wbtn" id="wiToggle">&#129514; What-if</button> <button class="pbtn" onclick="window.print()">&#128424; Print</button></div>' +
+            '<div class="wipanel" id="wiPanel" style="display:none">' +
+            '<h3>&#129514; What-if (private: only on your screen, nothing is saved or shared)</h3>' +
+            '<div class="wirow"><b>Add a swap:</b> <select id="wiA"></select> &harr; <select id="wiB"></select> <select id="wiT"></select> <select id="wiF"></select> <button class="wbtn" id="wiAdd">Add swap</button></div>' +
+            '<div class="wirow"><button class="wbtn gray" id="wiOpen">&#128194; Open file</button><span style="color:#9ca3af">a Your Edit plan (one or more) or a saved what-if</span>' +
+            ' <button class="wbtn gray" id="wiSave">&#128190; Save what-if</button> <button class="wbtn gray" id="wiClear">&#8634; Back to as bid</button>' +
+            '<input type="file" id="wiFile" accept=".json,application/json" multiple style="display:none"></div>' +
+            '<div id="wiList"></div><div class="wimsg" id="wiMsg"></div></div>' +
             '<div class="wrap"><table class="g" id="g"></table></div><div id="tip"></div>' +
-            '<script>var D=' + JSON.stringify(data).replace(/</g, '\\u003c') + ';(' + crewGridPageScript.toString() + ')();<\/script></body></html>';
-        return doc;
+            '<script>var D=' + JSON.stringify(data).replace(/</g, '\\u003c') + ';var CREW=(' + crewLib.toString() + ')();(' + crewGridPageScript.toString() + ')();<\/script></body></html>';
     }
 
     function crewGridPageScript() {
         var typ = 'ALL', met = 'same';
+        var N = D.lines.length;
+        var base = D.lines.map(function (l) { return l.start; });
+        var bM = { hours: D.hours, days: D.days, same: D.same };
+        var cur = base, M = bM, changedLines = {};
+        var W = { swaps: [], plans: [] };       // the what-if (starts empty every time)
+        var results = [];
+        var idxOf = {}; D.lines.forEach(function (l, i) { idxOf[l.k] = i; });
+        var dayIdx = {}; D.dates.forEach(function (d, i) { dayIdx[d] = i; });
+        var holSet = {}; D.holIdx.forEach(function (i) { holSet[i] = true; });
+        var TYPE = { '57': '5 On / 7 Off (trade 2-day blocks)', '57-3': '5 On / 7 Off (trade 3-day blocks)', '2d': '2-Day Pickup' };
         function esc(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
         function lbl(l) { return l.num + ' ' + l.desc; }
+        function nm(l) { return 'Line ' + lbl(l) + (l.by ? ' (' + l.by + ')' : ''); }
+        function active() { return W.swaps.length + W.plans.length > 0; }
+
+        // ---- what-if math ----
+        function recompute() {
+            results = [];
+            if (!active()) { cur = base; M = bM; changedLines = {}; return; }
+            var eff = base.map(function (a) { return a.slice(); });
+            W.plans.forEach(function (pl) {
+                var o = CREW.planOverrides(pl.plan), lines = [], unknown = 0;
+                Object.keys(o).forEach(function (k) {
+                    var i = idxOf[k];
+                    if (i === undefined) { unknown++; return; }
+                    lines.push(k);
+                    Object.keys(o[k]).forEach(function (d) { if (dayIdx[d] !== undefined) eff[i][dayIdx[d]] = CREW.startOf(o[k][d]); });
+                });
+                results.push({ kind: 'plan', lines: lines, unknown: unknown });
+            });
+            W.swaps.forEach(function (sw) {
+                var a = idxOf[sw.a], b = idxOf[sw.b];
+                if (a === undefined || b === undefined) { results.push({ kind: 'swap', applied: 0, skipped: 0, missing: true }); return; }
+                var r = CREW.buildSwap(eff[a], eff[b], { type: sw.type, give: sw.give, take: sw.take }, sw.aFirst !== false);
+                eff[a] = r.my; eff[b] = r.their;
+                results.push({ kind: 'swap', applied: r.applied, skipped: r.skipped, taken: r.taken, given: r.given });
+            });
+            changedLines = {};
+            for (var i = 0; i < N; i++) {
+                for (var x = 0; x < eff[i].length; x++) if (eff[i][x] !== base[i][x]) { changedLines[i] = true; break; }
+            }
+            cur = eff;
+            M = { hours: bM.hours.map(function (r) { return r.slice(); }), days: bM.days.map(function (r) { return r.slice(); }), same: bM.same.map(function (r) { return r.slice(); }) };
+            Object.keys(changedLines).forEach(function (si) {
+                var i = +si;
+                for (var j = 0; j < N; j++) {
+                    if (j === i) continue;
+                    var p = CREW.pairCore(cur[i], cur[j], holSet, false), q = CREW.pairCore(cur[j], cur[i], holSet, false);
+                    M.hours[i][j] = M.hours[j][i] = p.hours;
+                    M.days[i][j] = M.days[j][i] = p.days;
+                    M.same[i][j] = p.same; M.same[j][i] = q.same;
+                }
+            });
+        }
+
         function color(v, max) {
             if (!v) return '#1f2937';
             var t = Math.min(1, v / max);
@@ -3577,28 +3830,34 @@ function isLineConfirmed(lineNbr) {
         }
         function render() {
             var idx = []; D.lines.forEach(function (l, i) { if (typ === 'ALL' || l.desc === typ) idx.push(i); });
-            var M = D[met], max = 1;
-            idx.forEach(function (i) { idx.forEach(function (j) { if (i !== j && M[i][j] > max) max = M[i][j]; }); });
+            var X = M[met], B = bM[met], max = 1;
+            idx.forEach(function (i) { idx.forEach(function (j) { if (i !== j && X[i][j] > max) max = X[i][j]; }); });
             var h = '<thead><tr><th class="corner"></th>';
             idx.forEach(function (j, c) {
                 var l = D.lines[j], first = c > 0 && D.lines[idx[c - 1]].desc !== l.desc;
-                h += '<th' + (first ? ' class="grpS"' : '') + ' title="Line ' + esc(lbl(l)) + (l.by ? ' - ' + esc(l.by) : ' - Available') + '"><div><b>' + esc(l.num) + ' ' + (l.desc === 'SSOM' ? 'SS' : 'S') + '</b> ' + (l.by ? '<span class="nm">' + esc(l.by) + '</span>' : '<span class="nm av">Available</span>') + '</div></th>';
+                h += '<th class="' + (first ? 'grpS' : '') + (changedLines[j] ? ' chgL' : '') + '" title="Line ' + esc(lbl(l)) + (l.by ? ' - ' + esc(l.by) : ' - Available') + '"><div><b>' + esc(l.num) + ' ' + (l.desc === 'SSOM' ? 'SS' : 'S') + '</b> ' + (l.by ? '<span class="nm">' + esc(l.by) + '</span>' : '<span class="nm av">Available</span>') + '</div></th>';
             });
             h += '</tr></thead><tbody>';
             idx.forEach(function (i, r) {
                 var l = D.lines[i], first = r > 0 && D.lines[idx[r - 1]].desc !== l.desc;
-                h += '<tr' + (first ? ' class="grpT"' : '') + '><th data-k="' + l.k + '" title="Open Line ' + esc(lbl(l)) + '\'s Who I Work With page">Line ' + esc(lbl(l)) + ' &middot; ' + (l.by ? esc(l.by) : '<span style="color:#86efac">Available</span>') + '</th>';
+                h += '<tr' + (first ? ' class="grpT"' : '') + '><th data-k="' + l.k + '" class="' + (changedLines[i] ? 'chgL' : '') + '" title="Open Line ' + esc(lbl(l)) + '\'s Who I Work With page">' + (changedLines[i] ? '&#129514; ' : '') + 'Line ' + esc(lbl(l)) + ' &middot; ' + (l.by ? esc(l.by) : '<span style="color:#86efac">Available</span>') + '</th>';
                 idx.forEach(function (j, c) {
                     var cf = c > 0 && D.lines[idx[c - 1]].desc !== D.lines[j].desc ? ' grpS' : '';
                     if (i === j) { h += '<td class="self' + cf + '"></td>'; return; }
-                    var v = M[i][j];
-                    h += '<td class="' + (v ? '' : 'z') + cf + '" data-i="' + i + '" data-j="' + j + '" style="background:' + color(v, max) + '">' + v + '</td>';
+                    var v = X[i][j], ch = v !== B[i][j];
+                    h += '<td class="' + (v ? '' : 'z') + cf + (ch ? ' chg' : '') + '" data-i="' + i + '" data-j="' + j + '" style="background:' + color(v, max) + '">' + v + '</td>';
                 });
                 h += '</tr>';
             });
             document.getElementById('g').innerHTML = h + '</tbody>';
             document.getElementById('scale').innerHTML = (met === 'same' ? 'Number = the row line\'s shifts that overlap the column line\'s. ' : met === 'days' ? 'Number = days both lines work. ' : 'Number = hours on duty at the same time. ') +
-                'less <i style="background:' + color(1, 4) + '"></i><i style="background:' + color(2, 4) + '"></i><i style="background:' + color(3, 4) + '"></i><i style="background:' + color(4, 4) + '"></i> more &nbsp; <i style="background:#1f2937"></i> never';
+                'less <i style="background:' + color(1, 4) + '"></i><i style="background:' + color(2, 4) + '"></i><i style="background:' + color(3, 4) + '"></i><i style="background:' + color(4, 4) + '"></i> more &nbsp; <i style="background:#1f2937"></i> never' +
+                (active() ? ' &nbsp; <i style="outline:2px solid #facc15;outline-offset:-2px;background:transparent"></i> changed by the what-if' : '');
+            var nCh = Object.keys(changedLines).length;
+            var ban = document.getElementById('wiBanner');
+            ban.style.display = active() ? 'block' : 'none';
+            ban.innerHTML = '&#129514; WHAT-IF: not real, only on your screen. ' + nCh + ' line' + (nCh === 1 ? '' : 's') + ' changed; yellow-outlined squares are different from the bid.';
+            document.getElementById('asBidWarn').style.display = active() ? 'none' : '';
         }
         function seg(id, fn) {
             var s = document.getElementById(id);
@@ -3615,27 +3874,151 @@ function isLineConfirmed(lineNbr) {
             var td = e.target.closest('td[data-i]');
             if (!td) { tip.style.display = 'none'; return; }
             var i = +td.getAttribute('data-i'), j = +td.getAttribute('data-j'), a = D.lines[i], b = D.lines[j];
-            tip.innerHTML = '<b>Line ' + esc(lbl(a)) + '</b> (' + (a.by ? esc(a.by) : 'Available') + ')<br>&amp; <b>Line ' + esc(lbl(b)) + '</b> (' + (b.by ? esc(b.by) : 'Available') + ')<hr style="border-color:#334155">' +
-                'Days together: <b>' + D.days[i][j] + '</b><br>' +
-                'Hours at the same time: <b>' + D.hours[i][j] + '</b><br>' +
-                'Line ' + esc(a.num) + ' shifts overlapping: <b>' + (D.same[i][j] || 'never') + '</b> of ' + a.work + '<br>' +
-                'Line ' + esc(b.num) + ' shifts overlapping: <b>' + (D.same[j][i] || 'never') + '</b> of ' + b.work;
+            function v(m, x, y) { var now = M[m][x][y], was = bM[m][x][y]; return now === was ? '<b>' + (now || (m === 'same' ? 'never' : 0)) + '</b>' : was + ' &rarr; <b style="color:#facc15">' + now + '</b>'; }
+            tip.innerHTML = (active() ? '<div style="color:#c4b5fd;font-weight:bold;">&#129514; What-if (as bid &rarr; what-if)</div>' : '') +
+                '<b>Line ' + esc(lbl(a)) + '</b> (' + (a.by ? esc(a.by) : 'Available') + ')<br>&amp; <b>Line ' + esc(lbl(b)) + '</b> (' + (b.by ? esc(b.by) : 'Available') + ')<hr style="border-color:#334155">' +
+                'Days together: ' + v('days', i, j) + '<br>' +
+                'Hours at the same time: ' + v('hours', i, j) + '<br>' +
+                'Line ' + esc(a.num) + ' shifts overlapping: ' + v('same', i, j) + '<br>' +
+                'Line ' + esc(b.num) + ' shifts overlapping: ' + v('same', j, i);
             tip.style.display = 'block';
-            tip.style.left = Math.min(e.clientX + 14, window.innerWidth - 330) + 'px';
-            tip.style.top = Math.min(e.clientY + 14, window.innerHeight - 140) + 'px';
+            tip.style.left = Math.min(e.clientX + 14, window.innerWidth - 350) + 'px';
+            tip.style.top = Math.min(e.clientY + 14, window.innerHeight - 160) + 'px';
         });
         document.getElementById('g').addEventListener('mouseleave', function () { tip.style.display = 'none'; });
-        document.getElementById('g').addEventListener('click', function (e) {
-            var th = e.target.closest('tbody th[data-k]'); if (!th) return;
-            var op = window.opener;
-            if (!op || op.closed || typeof op.buildWhoIWorkWithHTML !== 'function') { alert('Go back to the main Polish Bid page and open this again. (The main page was closed or moved.)'); return; }
-            var html = op.buildWhoIWorkWithHTML(th.getAttribute('data-k')); if (!html) return;
+        function newTab(html) {
             var w = window.open('', '_blank');
             if (!w) { alert('Your browser blocked the new tab. Allow pop-ups for this site and try again.'); return; }
-            try { w.opener = op; } catch (x) {}
+            try { w.opener = window.opener; } catch (x) {}
             w.document.open(); w.document.write(html); w.document.close();
+        }
+        document.getElementById('g').addEventListener('click', function (e) {
+            var th = e.target.closest('tbody th[data-k]'); if (!th) return;
+            var k = th.getAttribute('data-k');
+            if (active()) {
+                // this line's page with the what-if, built right here
+                var L = D.lines.map(function (l) { return { k: l.k, num: l.num, desc: l.desc, by: l.by }; });
+                newTab(CREW.linePageDoc(CREW.lineData(L, base, cur, idxOf[k], D.dates, D.holIdx, D.holNames, D.year, true, describe(), true)));
+                return;
+            }
+            var op = window.opener;
+            if (!op || op.closed || typeof op.buildWhoIWorkWithHTML !== 'function') { alert('Go back to the main Polish Bid page and open this again. (The main page was closed or moved.)'); return; }
+            var html = op.buildWhoIWorkWithHTML(k); if (!html) return;
+            newTab(html);
         });
-        render();
+
+        // ---- what-if panel ----
+        var selA = document.getElementById('wiA'), selB = document.getElementById('wiB'), selT = document.getElementById('wiT'), selF = document.getElementById('wiF');
+        var opts = [];
+        document.getElementById('wiToggle').onclick = function () {
+            var p = document.getElementById('wiPanel');
+            p.style.display = p.style.display === 'none' ? 'block' : 'none';
+        };
+        selA.innerHTML = '<option value="">Pick a line...</option>' + D.lines.map(function (l) { return '<option value="' + l.k + '">' + esc(nm(l)) + '</option>'; }).join('');
+        function fillB() {
+            var a = idxOf[selA.value];
+            selB.innerHTML = ''; selT.innerHTML = ''; selF.innerHTML = ''; selF.style.display = 'none';
+            if (a === undefined) { selB.innerHTML = '<option value="">then a partner...</option>'; updAdd(); return; }
+            var list = [];
+            D.lines.forEach(function (l, j) {
+                if (j === a || l.desc !== D.lines[a].desc) return;
+                if (CREW.swapOptions(D.lines[a].pat, l.pat).length) list.push(j);
+            });
+            selB.innerHTML = list.length ? '<option value="">Partner (' + list.length + ' match' + (list.length === 1 ? '' : 'es') + ')...</option>' + list.map(function (j) { return '<option value="' + D.lines[j].k + '">' + esc(nm(D.lines[j])) + '</option>'; }).join('')
+                : '<option value="">No 5/7 or 2-Day matches for this line</option>';
+            updAdd();
+        }
+        function fillT() {
+            var a = idxOf[selA.value], b = idxOf[selB.value];
+            selT.innerHTML = ''; selF.innerHTML = ''; selF.style.display = 'none'; opts = [];
+            if (a !== undefined && b !== undefined) {
+                opts = CREW.swapOptions(D.lines[a].pat, D.lines[b].pat);
+                selT.innerHTML = opts.map(function (o, n) { return '<option value="' + n + '">' + TYPE[o.type] + '</option>'; }).join('');
+            }
+            fillF(); updAdd();
+        }
+        function fillF() {
+            var o = opts[+selT.value], a = idxOf[selA.value], b = idxOf[selB.value];
+            if (!o || o.type !== '2d') { selF.style.display = 'none'; return; }
+            selF.style.display = '';
+            selF.innerHTML = '<option value="a">Line ' + esc(lbl(D.lines[a])) + ' works the 4 days first</option><option value="b">Line ' + esc(lbl(D.lines[b])) + ' works the 4 days first</option>';
+        }
+        function updAdd() { document.getElementById('wiAdd').disabled = !opts.length || !selB.value; }
+        selA.onchange = fillB; selB.onchange = fillT; selT.onchange = function () { fillF(); updAdd(); };
+        fillB();
+        document.getElementById('wiAdd').onclick = function () {
+            var o = opts[+selT.value]; if (!o) return;
+            W.swaps.push({ a: selA.value, b: selB.value, type: o.type, give: o.give, take: o.take, aFirst: o.type !== '2d' || selF.value !== 'b' });
+            update();
+        };
+        function describe() {
+            var parts = [];
+            W.swaps.forEach(function (s) { var a = D.lines[idxOf[s.a]], b = D.lines[idxOf[s.b]]; if (a && b) parts.push('L' + a.num + ' ' + a.desc + ' & L' + b.num + ' ' + b.desc + ' ' + (s.type === '2d' ? '2-Day Pickup' : '5/7')); });
+            W.plans.forEach(function (p) { parts.push('plan ' + p.name); });
+            return 'What-if: ' + parts.join('; ') + '.';
+        }
+        function renderList() {
+            var h = '';
+            W.swaps.forEach(function (s, n) {
+                var a = D.lines[idxOf[s.a]], b = D.lines[idxOf[s.b]], r = results[W.plans.length + n] || {};
+                h += '<div class="witem">&#128260; <b>' + (a ? esc(nm(a)) : esc(s.a)) + '</b> &harr; <b>' + (b ? esc(nm(b)) : esc(s.b)) + '</b> &middot; ' + TYPE[s.type] +
+                    (s.type === '2d' && a && b ? ' &middot; ' + esc('Line ' + (s.aFirst ? a.num : b.num)) + ' first' : '') +
+                    ' <span style="color:#9ca3af">&middot; ' + (r.missing ? 'line not found' : r.applied + ' cycle' + (r.applied === 1 ? '' : 's') + ' swapped' + (r.skipped ? ', ' + r.skipped + ' skipped (already changed or 8-hour rest)' : '')) + '</span>' +
+                    '<button title="Remove" data-rm="s' + n + '">&#10005;</button></div>';
+            });
+            W.plans.forEach(function (p, n) {
+                var r = results[n] || {};
+                h += '<div class="witem">&#128196; <b>' + esc(p.name) + '</b> &middot; changes ' + (r.lines || []).map(function (k) { var l = D.lines[idxOf[k]]; return l ? 'Line ' + esc(lbl(l)) : esc(k); }).join(', ') +
+                    (r.unknown ? ' <span style="color:#fca5a5">(' + r.unknown + ' line(s) not in this bid)</span>' : '') +
+                    '<button title="Remove" data-rm="p' + n + '">&#10005;</button></div>';
+            });
+            document.getElementById('wiList').innerHTML = h || '<div style="color:#9ca3af;font-size:12px;">Nothing added yet. Add a swap or open a file. The grid shows the lines as bid until you do.</div>';
+        }
+        document.getElementById('wiList').addEventListener('click', function (e) {
+            var b = e.target.closest('[data-rm]'); if (!b) return;
+            var v = b.getAttribute('data-rm');
+            if (v.charAt(0) === 's') W.swaps.splice(+v.slice(1), 1); else W.plans.splice(+v.slice(1), 1);
+            update();
+        });
+        function msg(t) { document.getElementById('wiMsg').innerHTML = t || ''; }
+        function update() { recompute(); renderList(); render(); }
+        document.getElementById('wiClear').onclick = function () { W = { swaps: [], plans: [] }; msg(''); update(); };
+        document.getElementById('wiSave').onclick = function () {
+            if (!active()) { alert('Add a swap or open a plan first.'); return; }
+            var out = { app: 'PolishBid-WhatIf', version: 1, bidYear: D.year, savedAt: new Date().toISOString(), swaps: W.swaps, plans: W.plans };
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' }));
+            a.download = 'WhatIf_' + D.year + '-' + (D.year + 1) + '_' + new Date().toISOString().slice(0, 10) + '.json';
+            document.body.appendChild(a); a.click();
+            setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+            msg('Saved ' + a.download + '. Open it here any time with &#128194; Open file.');
+        };
+        var fi = document.getElementById('wiFile');
+        document.getElementById('wiOpen').onclick = function () { fi.value = ''; fi.click(); };
+        fi.onchange = function () {
+            var files = Array.prototype.slice.call(fi.files || []), notes = [], left = files.length;
+            if (!left) return;
+            files.forEach(function (f) {
+                var rd = new FileReader();
+                rd.onload = function () {
+                    var j = null;
+                    try { j = JSON.parse(rd.result); } catch (x) {}
+                    if (!j) notes.push(esc(f.name) + ': not a file this page can read.');
+                    else if (j.app === 'PolishBid-WhatIf') {
+                        if (j.bidYear && j.bidYear !== D.year) notes.push(esc(f.name) + ': made for the ' + j.bidYear + ' bid, not ' + D.year + '. Skipped.');
+                        else { W.swaps = W.swaps.concat(j.swaps || []); W.plans = W.plans.concat(j.plans || []); notes.push('Opened what-if ' + esc(f.name) + '.'); }
+                    } else if (j.app === 'PolishBid-YourEdit' && j.line) {
+                        if (j.bidYear && j.bidYear !== D.year) notes.push(esc(f.name) + ': a plan for the ' + j.bidYear + ' bid, not ' + D.year + '. Skipped.');
+                        else { W.plans.push({ name: f.name, plan: j }); notes.push('Opened plan ' + esc(f.name) + '.'); }
+                    } else notes.push(esc(f.name) + ': not a Your Edit plan or a what-if file.');
+                    if (--left === 0) { msg(notes.join('<br>')); update(); }
+                };
+                rd.onerror = function () { notes.push(esc(f.name) + ': could not be read.'); if (--left === 0) { msg(notes.join('<br>')); update(); } };
+                rd.readAsText(f);
+            });
+        };
+        update();
+        window.__crewWhatIf = { W: function () { return W; }, M: function () { return M; }, cur: function () { return cur; }, results: function () { return results; } };
     }
 
     function crewOpen(html) {
@@ -3653,6 +4036,45 @@ function isLineConfirmed(lineNbr) {
     function showWhoWorksWithWhom() {
         if (!swapDataReady()) { alert('The line patterns are still loading. Try again in a few seconds.'); return; }
         crewOpen(buildWhoWorksWithWhomHTML());
+    }
+
+    // Runs inside Your Edit (copied in with .toString()): who would I work with, using this plan?
+    function whoWouldIWorkWith() {
+        var total = asTotalDays(), dates = [];
+        for (var i = 0; i < total; i++) dates.push(asDateOf(i));
+        var keys = Object.keys(allLinesData).sort(function (a, b) {
+            var la = allLinesData[a], lb = allLinesData[b];
+            if (la.lineDesc !== lb.lineDesc) return la.lineDesc === 'SSOM' ? -1 : 1;
+            return (la.displayNum || 0) - (lb.displayNum || 0);
+        });
+        var mi = keys.indexOf(CURRENT_LINE);
+        if (mi < 0) { alert('Could not find your line.'); return; }
+        var L = keys.map(function (k) { return { k: k, num: String(allLinesData[k].displayNum), desc: allLinesData[k].lineDesc, by: CREW_BIDDERS[k] || '' }; });
+        var base = keys.map(function (k) { return dates.map(function (d) { return CREW.startOf(lineCodeOn(k, d)); }); });
+        var cur = base.map(function (a) { return a.slice(); });
+        dates.forEach(function (d, i) {
+            var c = document.querySelector('.shift-cell[data-date="' + d + '"]');
+            if (c) cur[mi][i] = CREW.startOf(c.textContent.trim());
+        });
+        var pNames = [];
+        swapPartners.forEach(function (p) {
+            var j = keys.indexOf(p.lineKey);
+            if (j < 0) return;
+            var changed = false;
+            dates.forEach(function (d, i) { var v = CREW.startOf(partnerDayText(p, d)); if (v !== cur[j][i]) changed = true; cur[j][i] = v; });
+            if (changed) pNames.push('L' + p.displayNum);
+        });
+        var mine = 0;
+        for (var x = 0; x < total; x++) if (cur[mi][x] !== base[mi][x]) mine++;
+        var holIdx = [];
+        dates.forEach(function (d, i) { if (CREW_HOL[d]) holIdx.push(i); });
+        var note = mine || pNames.length
+            ? 'Using your plan for Line ' + allLinesData[CURRENT_LINE].displayNum + (pNames.length ? ' and your changes on ' + pNames.join(', ') : '') + '. Everyone else is as bid.'
+            : 'You have not changed anything yet, so this matches the lines as bid. Make swaps or add time off, then click the button again.';
+        var html = CREW.linePageDoc(CREW.lineData(L, base, cur, mi, dates, holIdx, CREW_HOL, CURRENT_BID_YEAR, true, note, true));
+        var w = window.open('', '_blank');
+        if (!w) { alert('Your browser blocked the new tab. Allow pop-ups for this site and try again.'); return; }
+        w.document.open(); w.document.write(html); w.document.close();
     }
 
     function openAutoSwapFromCompare(lineA, lineB) {
@@ -4588,6 +5010,7 @@ body.subtle-colors .line-dropdown-option .pattern-day.work { background: #F5E0B0
     <button onclick="goBackToMain()" style="background:#6c757d; color:white; font-weight:bold;">&#8592; Back to Main Bid Page</button>
     <button onclick="savePlan()" title="Download your plan as a file you can open again later (Ctrl+S)" style="background:#28a745; color:white; font-weight:bold; margin-left:10px;">💾 SAVE</button>
     <button onclick="openPlanPicker()" title="Load a plan file you saved before" style="background:#2563eb; color:white; font-weight:bold; margin-left:6px;">📂 OPEN</button>
+    <button onclick="whoWouldIWorkWith()" title="See who you would work with using this plan (swaps, time off and your partner changes). Private: nothing is saved or shared." style="background:#0e7490; color:white; font-weight:bold; margin-left:6px;">👥 Who would I work with?</button>
     <button onclick="saveExcel()" title="Download this year as an Excel file (.xlsx) to view, print or share. To reopen your plan here later, use SAVE / OPEN." style="background:#107c41; color:white; font-weight:bold; margin-left:6px;">📊 EXCEL</button>
     <input type="file" id="planFileInput" accept=".json,application/json" style="display:none" onchange="onPlanFileChosen(this)">
     <span style="margin-left:15px; border-left:2px solid #ccc; padding-left:15px; display:flex; align-items:center; gap:8px;">
@@ -5630,6 +6053,12 @@ var activePartner = null;
 
 // Seasonal desks data for proper shift transformation
 var SEASONAL_DESKS = ${JSON.stringify(window.SEASONAL_DESKS || [])};
+
+// Who would I work with? (private what-if, same math as the main page)
+var CREW = (${crewLib.toString()})();
+var CREW_BIDDERS = ${JSON.stringify(getLineToBidder()).replace(/</g, '\\u003c')};
+var CREW_HOL = ${JSON.stringify(window.HOLIDAYS || {}).replace(/</g, '\\u003c')};
+${whoWouldIWorkWith.toString()}
 
 // Every line's real day-by-day shifts for this bid year (May changes + seasonal desks included)
 var LINE_CAL = ${JSON.stringify((function () {
