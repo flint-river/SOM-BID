@@ -1561,3 +1561,7 @@
             outline: 2px solid #3498db !important;
             background: rgba(52, 152, 219, 0.3) !important;
         }
+        /* Build My Life: SSOM / SOM / Both */
+        #myLifeTypeBtns button { background: #16213e; color: #9ca3af; border: none; padding: 5px 11px; font-size: 12px; font-weight: bold; cursor: pointer; }
+        #myLifeTypeBtns button + button { border-left: 1px solid #334155; }
+        #myLifeTypeBtns button.on { background: #ec4899; color: #fff; }

@@ -1181,6 +1181,9 @@
 
         updateFavoriteCount();
         updateAvailableButton();
+        // Build My Life results open? keep "Available lines only" up to date as people bid
+        const mlr = document.getElementById('myLifeResults');
+        if (window.myLifeResults && mlr && mlr.style.display !== 'none') displayMyLifeResults(window.myLifeResults);
     }
 
     // ---- "Available Only": hide lines that are already taken (remembered in this browser) ----
@@ -8868,36 +8871,58 @@ window.addEventListener('DOMContentLoaded', function () {
         displayMyLifeResults(results);
     }
 
+    // SSOM / SOM / Both - remembered on this computer
+    function getMyLifeLineType() {
+        try { const v = localStorage.getItem('polish_bid_mylife_type'); return v === 'SSOM' || v === 'SOM' ? v : 'ALL'; } catch (e) { return 'ALL'; }
+    }
+    function setMyLifeLineType(t) {
+        try { localStorage.setItem('polish_bid_mylife_type', t); } catch (e) {}
+        updateMyLifeTypeButtons();
+        filterMyLifeResults();
+    }
+    function updateMyLifeTypeButtons() {
+        const cur = getMyLifeLineType();
+        document.querySelectorAll('#myLifeTypeBtns button').forEach(b => b.classList.toggle('on', b.getAttribute('data-type') === cur));
+    }
+
     function displayMyLifeResults(results) {
         const container = document.getElementById('myLifeResultsList');
         const showPerfectOnly = document.getElementById('myLifeShowPerfectOnly').checked;
         const showFavoritesFirst = document.getElementById('myLifeShowFavoritesFirst').checked;
+        const availEl = document.getElementById('myLifeAvailableOnly');
+        const availableOnly = availEl ? availEl.checked : false;
+        const lineType = getMyLifeLineType();
+        const bidders = getLineToBidder();
+        updateMyLifeTypeButtons();
 
-        let filtered = results;
-
-        if (showPerfectOnly) {
-            filtered = results.filter(r => r.isPerfect);
-        }
+        // The pool this person is choosing from: their kind of line, and (by default) only lines still open
+        const pool = results.filter(r => (lineType === 'ALL' || r.lineType === lineType) && (!availableOnly || !bidders[r.lineNbr]));
+        let filtered = showPerfectOnly ? pool.filter(r => r.isPerfect) : pool.slice();
 
         if (showFavoritesFirst) {
             filtered.sort((a, b) => {
                 if (a.isFavorite && !b.isFavorite) return -1;
                 if (!a.isFavorite && b.isFavorite) return 1;
-                return b.score - a.score;
+                return b.score - a.score || a.mustConflicts.length - b.mustConflicts.length;
             });
         }
 
+        const typeWord = lineType === 'ALL' ? '' : lineType + ' ';
         if (filtered.length === 0) {
-            container.innerHTML = '<p style="color:#888; text-align:center; padding:20px;">No lines match your criteria. Try unchecking "Show only perfect matches".</p>';
+            const tips = [];
+            if (showPerfectOnly) tips.push('unchecking "Show only perfect matches"');
+            if (availableOnly) tips.push('unchecking "Available lines only"');
+            if (lineType !== 'ALL') tips.push('choosing "Both"');
+            container.innerHTML = '<p style="color:#888; text-align:center; padding:20px;">No ' + typeWord + 'lines match.' + (tips.length ? ' Try ' + tips.join(', or ') + '.' : '') + '</p>';
             document.getElementById('myLifeResults').style.display = 'block';
             return;
         }
 
-        // Count perfect matches
-        const perfectCount = results.filter(r => r.isPerfect).length;
+        // Count perfect matches in the pool being shown
+        const perfectCount = pool.filter(r => r.isPerfect).length;
 
         let html = `<div style="margin-bottom:10px; color:#10b981; font-size:14px;">
-            Found <strong>${perfectCount}</strong> perfect matches out of ${results.length} lines
+            Found <strong>${perfectCount}</strong> perfect matches out of ${pool.length} ${availableOnly ? 'available ' : ''}${typeWord}lines
         </div>`;
 
         html += '<div style="display:flex; flex-direction:column; gap:6px;">';
@@ -8921,8 +8946,13 @@ window.addEventListener('DOMContentLoaded', function () {
                 ? '<span style="background:#10b981; color:white; padding:2px 8px; border-radius:10px; font-size:10px; margin-left:8px;">PERFECT MATCH</span>'
                 : '';
 
+            const takenBy = bidders[result.lineNbr];
+            const takenBadge = takenBy
+                ? '<span style="background:#4b5563; color:#f3f4f6; padding:2px 8px; border-radius:10px; font-size:10px; margin-left:8px;">Taken by ' + takenBy + '</span>'
+                : '';
+
             html += `
-                <div style="display:flex; justify-content:space-between; align-items:center; background:#16213e; padding:10px 15px; border-radius:5px; border-left:4px solid ${scoreColor};">
+                <div style="display:flex; justify-content:space-between; align-items:center; background:#16213e; padding:10px 15px; border-radius:5px; border-left:4px solid ${scoreColor};${takenBy ? ' opacity:0.6;' : ''}">
                     <div style="display:flex; align-items:center; gap:15px;">
                         <div style="text-align:center; min-width:50px;">
                             <div style="font-size:24px; font-weight:bold; color:${scoreColor};">${result.score}%</div>
@@ -8933,6 +8963,7 @@ window.addEventListener('DOMContentLoaded', function () {
                                 ${favStar}Line ${result.displayNum} (${result.lineType})
                             </span>
                             ${perfectBadge}
+                            ${takenBadge}
                             ${conflictInfo}
                         </div>
                     </div>

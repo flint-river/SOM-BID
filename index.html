@@ -594,7 +594,14 @@
                 <div style="background:#0f3460; padding:15px; border-radius:8px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
                         <h4 style="color:#10b981; margin:0;">📊 Line Compatibility Results</h4>
-                        <div style="display:flex; gap:10px; align-items:center;">
+                        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; justify-content:flex-end;">
+                            <span id="myLifeTypeBtns" style="display:inline-flex; border:1px solid #334155; border-radius:6px; overflow:hidden;" title="Show only your kind of line. Your choice is remembered on this computer.">
+                                <button type="button" data-type="SSOM" onclick="setMyLifeLineType('SSOM')">SSOM</button><button type="button" data-type="SOM" onclick="setMyLifeLineType('SOM')">SOM</button><button type="button" data-type="ALL" onclick="setMyLifeLineType('ALL')">Both</button>
+                            </span>
+                            <label style="color:#888; font-size:12px;" title="Hide lines someone already took">
+                                <input type="checkbox" id="myLifeAvailableOnly" checked onchange="filterMyLifeResults()">
+                                Available lines only
+                            </label>
                             <label style="color:#888; font-size:12px;">
                                 <input type="checkbox" id="myLifeShowPerfectOnly" onchange="filterMyLifeResults()">
                                 Show only perfect matches
