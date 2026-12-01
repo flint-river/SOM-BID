@@ -3395,11 +3395,16 @@ function isLineConfirmed(lineNbr) {
             '.cal{margin:6px 0 10px;}.cal table{border-collapse:collapse;}.cal td{width:20px;height:16px;border:1px solid #0f172a;font-size:9px;text-align:center;color:#0f172a;}' +
             '.cal th{font-size:10px;color:#9ca3af;padding-right:6px;text-align:right;font-weight:normal;}' +
             '.dH{background:#16a34a;}.dD{background:#facc15;}.dm{background:#94a3b8;}.dt{background:#2563eb;}.dn{background:#111827;}.dx{background:transparent;border:none!important;}.hol{outline:2px solid #ef4444;outline-offset:-2px;}' +
-            '.key span{display:inline-block;width:12px;height:12px;vertical-align:middle;margin:0 4px 0 10px;border-radius:2px;}.key{font-size:12px;color:#9ca3af;}';
+            '.key span{display:inline-block;width:12px;height:12px;vertical-align:middle;margin:0 4px 0 10px;border-radius:2px;}.key{font-size:12px;color:#9ca3af;}' +
+            '.search{display:flex;align-items:center;gap:10px;max-width:1100px;background:#fff;border:3px solid #7c3aed;border-radius:10px;padding:6px 14px;margin:12px 0 6px;box-shadow:0 0 0 4px rgba(124,58,237,.25);}' +
+            '.search .sicon{font-size:22px;}.search input{flex:1;border:none;outline:none;font-size:20px;padding:8px 4px;color:#111827;background:transparent;}' +
+            '#qcount{font-size:13px;color:#4b5563;white-space:nowrap;}mark{background:#fde047;color:#000;border-radius:2px;padding:0 1px;}' +
+            '@media print{.search{display:none}}';
         const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + crewEsc(title) + '</title><style>' + css + '</style></head><body>' +
             '<h1>&#128101; Who I Work With: Line ' + crewEsc(me.num) + ' (' + crewEsc(me.desc) + ')</h1>' +
             '<div class="sub" id="hdr"></div>' +
             '<div class="warn">&#9888;&#65039; This is based on the lines <b>as bid</b>. It can\'t know about swaps, vacation, trades or anything else people do later, so real life will be different.</div>' +
+            '<div class="search"><span class="sicon">&#128269;</span><input id="q" type="search" autocomplete="off" placeholder="Search for a name or line number..." aria-label="Search for a name or line number"><span id="qcount"></span></div>' +
             '<div class="bar">Show: ' + crewSeg('typ') +
             ' &nbsp; Sort: <span class="seg" id="srt"><button data-v="most" class="on">Most together</button><button data-v="least">Least together</button><button data-v="line">Line number</button></span>' +
             ' <button class="pbtn" id="gridBtn">&#128101; Who Works With Whom grid</button> <button class="pbtn" onclick="window.print()">&#128424; Print</button></div>' +
@@ -3412,10 +3417,21 @@ function isLineConfirmed(lineNbr) {
 
     // Runs inside the "Who I Work With" tab (no access to the main page's variables except through window.opener)
     function crewLinePageScript() {
-        var typ = 'ALL', srt = 'most', open = {};
+        var typ = 'ALL', srt = 'most', open = {}, q = '';
         var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
         function esc(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
-        function who(r) { return r.by ? '<span class="st taken">' + esc(r.by) + '</span>' : '<span class="st avail">Available</span>'; }
+        function hi(text) {
+            text = String(text == null ? '' : text);
+            if (!q) return esc(text);
+            var i = text.toLowerCase().indexOf(q);
+            return i === -1 ? esc(text) : esc(text.slice(0, i)) + '<mark>' + esc(text.slice(i, i + q.length)) + '</mark>' + esc(text.slice(i + q.length));
+        }
+        function matches(r) {
+            if (!q) return true;
+            var hay = (r.by || 'available') + ' | line ' + r.num + ' ' + r.desc + ' | ' + r.num + '-' + r.desc;
+            return hay.toLowerCase().indexOf(q) !== -1;
+        }
+        function who(r) { return r.by ? '<span class="st taken">' + hi(r.by) + '</span>' : '<span class="st avail">' + hi('Available') + '</span>'; }
         document.getElementById('hdr').innerHTML = D.year + '-' + (D.year + 1) + ' bid. Line ' + esc(D.me.num) + (D.me.by ? ' (bid by ' + esc(D.me.by) + ')' : '') +
             ' works <b>' + D.me.work + ' days</b>. Here is every other SSOM and SOM line and how much of the year you are working together.';
         var holSet = {}; D.hol.forEach(function (h) { holSet[h[0]] = h[1]; });
@@ -3440,7 +3456,8 @@ function isLineConfirmed(lineNbr) {
             return h + '</table><a href="#" data-open="' + r.k + '">Open Line ' + esc(r.num) + '\'s own Who I Work With page</a></div>';
         }
         function render() {
-            var rows = D.rows.filter(function (r) { return typ === 'ALL' || r.desc === typ; });
+            var rows = D.rows.filter(function (r) { return (typ === 'ALL' || r.desc === typ) && matches(r); });
+            document.getElementById('qcount').textContent = q ? rows.length + (rows.length === 1 ? ' match' : ' matches') : '';
             rows.sort(function (a, b) {
                 if (srt === 'line') return (a.desc === b.desc ? 0 : a.desc === 'SSOM' ? -1 : 1) || (parseInt(a.num, 10) - parseInt(b.num, 10));
                 var d = (b.hours - a.hours) || (b.days - a.days);
@@ -3450,14 +3467,14 @@ function isLineConfirmed(lineNbr) {
             var h = '';
             rows.forEach(function (r) {
                 var pct = D.me.work ? Math.round(r.days / D.me.work * 100) : 0;
-                h += '<tr class="r" data-k="' + r.k + '"><td><b>Line ' + esc(r.num) + '</b> <span style="color:#9ca3af;font-size:11px;">' + r.desc + '</span></td><td>' + who(r) + '</td>' +
+                h += '<tr class="r" data-k="' + r.k + '"><td><b>Line ' + hi(r.num) + '</b> <span style="color:#9ca3af;font-size:11px;">' + r.desc + '</span></td><td>' + who(r) + '</td>' +
                     '<td>' + r.days + ' <span style="color:#9ca3af;">(' + pct + '%)</span></td>' +
                     '<td' + (r.same ? '' : ' class="zero"') + '>' + (r.same ? r.same : 'never') + '</td>' +
                     '<td>' + r.hours + '<span class="meter"><i style="width:' + Math.round(r.hours / maxH * 100) + '%"></i></span></td>' +
                     '<td>' + r.hol + '</td></tr>';
                 if (open[r.k]) h += '<tr><td colspan="6">' + cal(r) + '</td></tr>';
             });
-            document.getElementById('tb').innerHTML = h || '<tr><td colspan="6" style="color:#9ca3af;">No lines.</td></tr>';
+            document.getElementById('tb').innerHTML = h || '<tr><td colspan="6" style="color:#9ca3af;padding:14px;">' + (q ? 'Nobody matches &quot;' + esc(q) + '&quot;' + (typ !== 'ALL' ? ' in ' + typ + ' lines. Try Both.' : '. Check the spelling, or try just part of the name.') : 'No lines.') + '</td></tr>';
             var pool = D.rows.filter(function (r) { return typ === 'ALL' || r.desc === typ; });
             var never = pool.filter(function (r) { return r.same === 0; });
             var rare = pool.filter(function (r) { return r.same > 0 && r.same <= Math.max(1, Math.round(D.me.work * 0.1)); });
@@ -3476,6 +3493,15 @@ function isLineConfirmed(lineNbr) {
         }
         seg('typ', function (v) { typ = v; });
         seg('srt', function (v) { srt = v; });
+        var qi = document.getElementById('q');
+        qi.addEventListener('input', function () {
+            q = qi.value.trim().toLowerCase();
+            // one match: open its calendar right away
+            render();
+            var vis = document.querySelectorAll('#tb tr.r');
+            if (q && vis.length === 1 && !open[vis[0].getAttribute('data-k')]) { open[vis[0].getAttribute('data-k')] = true; render(); }
+        });
+        qi.focus();
         function openPage(builder, arg) {
             var op = window.opener;
             if (!op || op.closed || typeof op[builder] !== 'function') { alert('Go back to the main Polish Bid page and open this again. (The main page was closed or moved.)'); return; }
