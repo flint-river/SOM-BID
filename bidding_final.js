@@ -3077,6 +3077,212 @@ function isLineConfirmed(lineNbr) {
     window.addEventListener('patternsLoaded', function () { swapAnalysisCache = null; });
 
     // From the Compare grid: open Your Edit on line A with line B added and Auto-Swap open
+    // =====================================================================
+    // SWAP MATCHES - from a line's popup: every compatible 5/7 and 2-Day
+    // Pickup partner for that line, side by side on the 12-day pattern
+    // =====================================================================
+    function swapMatchesFor(lineKey) {
+        const res = analyzeSwapPairs();
+        const out = { fiveSeven: [], twoDay: [] };
+        const seen57 = {}, seen2 = {};
+        ['ssom', 'som'].forEach(function (g) {
+            res.fiveSevenOff[g].forEach(function (e) {
+                const iAmA = e.lineA.lineNbr === lineKey, iAmB = e.lineB.lineNbr === lineKey;
+                if (!iAmA && !iAmB) return;
+                const P = iAmA ? e.lineB : e.lineA;
+                if (seen57[P.lineNbr]) return;
+                seen57[P.lineNbr] = true;
+                out.fiveSeven.push({
+                    me: iAmA ? e.lineA : e.lineB, partner: P,
+                    // trade 2-day blocks: I take their 2-day block, they take mine
+                    take2: (iAmA ? e.aPicksUp : e.bPicksUp).days, give2: (iAmA ? e.bPicksUp : e.aPicksUp).days,
+                    // trade 3-day blocks: I take their 3-day block, they take mine
+                    take3: (iAmA ? e.bOwn3Day : e.aOwn3Day).days, give3: (iAmA ? e.aOwn3Day : e.bOwn3Day).days
+                });
+            });
+            res.twoDayPickup[g].forEach(function (e) {
+                const iAmA = e.lineA.lineNbr === lineKey, iAmB = e.lineB.lineNbr === lineKey;
+                if (!iAmA && !iAmB) return;
+                const P = iAmA ? e.lineB : e.lineA;
+                if (seen2[P.lineNbr]) return;
+                seen2[P.lineNbr] = true;
+                out.twoDay.push({
+                    me: iAmA ? e.lineA : e.lineB, partner: P,
+                    mine: (iAmA ? e.blockA : e.blockB).days, theirs: (iAmA ? e.blockB : e.blockA).days,
+                    run: e.combined
+                });
+            });
+        });
+        const bidders = getLineToBidder();
+        function sortKey(m) { return (bidders[m.partner.lineNbr] ? 1000 : 0) + (parseInt(m.partner.lineNbr, 10) || 0); }
+        out.fiveSeven.sort(function (a, b) { return sortKey(a) - sortKey(b); });
+        out.twoDay.sort(function (a, b) { return sortKey(a) - sortKey(b); });
+        return out;
+    }
+
+    function showSwapMatches(lineKey) {
+        lineKey = lineKey || currentCalendarLine;
+        if (!lineKey) return;
+        if (!swapDataReady()) { alert('The line patterns are still loading. Try again in a few seconds.'); return; }
+        const line = ANNUAL_BID.find(function (l) { return l.lineNbr === lineKey; });
+        if (!line) { alert('Line ' + lineKey + ' was not found.'); return; }
+        const w = openPrintWindow('');
+        if (!w) return;
+
+        const m = swapMatchesFor(lineKey);
+        const bidders = getLineToBidder();
+        const bidYear = typeof BID_CONFIG !== 'undefined' ? BID_CONFIG.getBidYear() : 2026;
+        const esc = function (t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
+        const num = function (l) { return l.lineNumber || getDisplayNumber(l.lineNbr); };
+        const isOffCode = function (v) { return !v || v === '--' || v === '-'; };
+        const workSet = function (l) { const s = []; for (let i = 0; i < 12; i++) if (!isOffCode(l.days[i])) s.push(i); return s; };
+        const offColor = (function () { for (let i = 0; i < 12; i++) if (isOffCode(line.days[i])) return getColorForCode(line.dayCodes[i]); return '#00FF00'; })();
+        const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+        function cell(text, bg, fg, moved) {
+            return '<td class="c' + (moved ? ' moved' : '') + '" style="background:' + bg + ';color:' + fg + ';">' + esc(text) + '</td>';
+        }
+        // A line's 12-day pattern as it is
+        function patternRow(label, l, outline, cls) {
+            let h = '<tr class="' + (cls || '') + '"><th class="rl">' + label + '</th>';
+            for (let i = 0; i < 12; i++) {
+                const v = l.days[i] || '--';
+                h += cell(isOffCode(v) ? '--' : v, getColorForCode(l.dayCodes[i]), needsLightText(l.dayCodes[i]) ? '#fff' : '#000', outline.indexOf(i) !== -1);
+            }
+            return h + '</tr>';
+        }
+        // A line after the swap: works (own - give) + take; taken days use the other line's shift
+        function afterRow(label, own, other, give, take, cls) {
+            const ownWork = workSet(own);
+            let h = '<tr class="' + (cls || '') + '"><th class="rl">' + label + '</th>';
+            for (let i = 0; i < 12; i++) {
+                const works = (ownWork.indexOf(i) !== -1 && give.indexOf(i) === -1) || take.indexOf(i) !== -1;
+                const moved = give.indexOf(i) !== -1 || take.indexOf(i) !== -1;
+                if (!works) { h += cell('--', offColor, '#000', moved); continue; }
+                const src = take.indexOf(i) !== -1 ? other : own;
+                h += cell(src.days[i], getColorForCode(src.dayCodes[i]), needsLightText(src.dayCodes[i]) ? '#fff' : '#000', moved);
+            }
+            return h + '</tr>';
+        }
+        function daysText(arr) { return arr.slice().sort(function (a, b) { return a - b; }).map(function (d) { return d + 1; }).join(', '); }
+        function runText(arr) { return arr.map(function (d) { return d + 1; }).join(', '); }
+        function headRow() {
+            let h = '<tr><th class="rl"></th>';
+            for (let i = 0; i < 12; i++) h += '<th class="dn">' + (i + 1) + '<span>' + MON[3] + ' ' + (i + 1) + '</span></th>';
+            return h + '</tr>';
+        }
+        function statusHTML(l) {
+            const b = bidders[l.lineNbr];
+            return b ? '<span class="st taken">Taken by ' + esc(b) + '</span>' : '<span class="st avail">Available</span>';
+        }
+        function wdHTML(l) {
+            const n = typeof getLineWorkDays === 'function' ? getLineWorkDays(l.lineNbr) : null;
+            return n ? '<span class="wd">' + n + ' work days</span>' : '';
+        }
+
+        const meLbl = 'Line ' + num(line);
+        function card57(x) {
+            const pL = 'Line ' + num(x.partner), taken = !!bidders[x.partner.lineNbr];
+            const after2 = workSet(x.me).filter(function (d) { return x.give2.indexOf(d) === -1; }).concat(x.take2);
+            const after3 = workSet(x.me).filter(function (d) { return x.give3.indexOf(d) === -1; }).concat(x.take3);
+            return '<div class="card' + (taken ? ' is-taken' : '') + '">' +
+                '<div class="ch"><b>' + esc(meLbl) + ' &times; ' + esc(pL) + '</b>' + statusHTML(x.partner) + wdHTML(x.partner) + '</div>' +
+                '<div class="opts"><button class="opt on" data-show="t2">Trade 2-day blocks</button><button class="opt" data-show="t3">Trade 3-day blocks</button></div>' +
+                '<table>' + headRow() +
+                '<tr class="sec"><td colspan="13">As bid</td></tr>' +
+                patternRow(esc(meLbl), x.me, [], 'me') + patternRow(esc(pL), x.partner, [], 'pt') +
+                '<tr class="sec t2"><td colspan="13">After the swap, every cycle (red outline = days that change)</td></tr>' +
+                afterRow(esc(meLbl), x.me, x.partner, x.give2, x.take2, 'me t2') + afterRow(esc(pL), x.partner, x.me, x.take2, x.give2, 'pt t2') +
+                '<tr class="sec t3" style="display:none"><td colspan="13">After the swap, every cycle (red outline = days that change)</td></tr>' +
+                afterRow(esc(meLbl), x.me, x.partner, x.give3, x.take3, 'me t3" style="display:none') + afterRow(esc(pL), x.partner, x.me, x.take3, x.give3, 'pt t3" style="display:none') +
+                '</table>' +
+                '<div class="note t2">You work days <b>' + daysText(after2) + '</b> and have 7 days off. You pick up their days ' + daysText(x.take2) + '; they pick up your days ' + daysText(x.give2) + '.</div>' +
+                '<div class="note t3" style="display:none">You work days <b>' + daysText(after3) + '</b> and have 7 days off. You pick up their days ' + daysText(x.take3) + '; they pick up your days ' + daysText(x.give3) + '.</div>' +
+                '<div class="act"><button class="go" data-a="' + esc(line.lineNbr) + '" data-b="' + esc(x.partner.lineNbr) + '" data-type="57">&#9889; Auto-Swap in Your Edit</button></div>' +
+                '</div>';
+        }
+        function card2(x) {
+            const pL = 'Line ' + num(x.partner), taken = !!bidders[x.partner.lineNbr];
+            return '<div class="card' + (taken ? ' is-taken' : '') + '">' +
+                '<div class="ch"><b>' + esc(meLbl) + ' &times; ' + esc(pL) + '</b>' + statusHTML(x.partner) + wdHTML(x.partner) + '</div>' +
+                '<div class="opts"><button class="opt on" data-show="t2">Your turn</button><button class="opt" data-show="t3">Their turn</button></div>' +
+                '<table>' + headRow() +
+                '<tr class="sec"><td colspan="13">As bid (your 2-day week and theirs sit side by side: days ' + runText(x.run) + ')</td></tr>' +
+                patternRow(esc(meLbl), x.me, [], 'me') + patternRow(esc(pL), x.partner, [], 'pt') +
+                '<tr class="sec t2"><td colspan="13">Your turn: you work all 4 days, they are off (red outline = days that change)</td></tr>' +
+                afterRow(esc(meLbl), x.me, x.partner, [], x.theirs, 'me t2') + afterRow(esc(pL), x.partner, x.me, x.theirs, [], 'pt t2') +
+                '<tr class="sec t3" style="display:none"><td colspan="13">Their turn: they work all 4 days, you are off (red outline = days that change)</td></tr>' +
+                afterRow(esc(meLbl), x.me, x.partner, x.mine, [], 'me t3" style="display:none') + afterRow(esc(pL), x.partner, x.me, [], x.mine, 'pt t3" style="display:none') +
+                '</table>' +
+                '<div class="note">Cycles take turns all year: one 12-day cycle you work days ' + runText(x.run) + ' and they are off, the next cycle they work all 4 and you are off. It comes out even.</div>' +
+                '<div class="act"><button class="go" data-a="' + esc(line.lineNbr) + '" data-b="' + esc(x.partner.lineNbr) + '" data-type="2d">&#9889; Auto-Swap in Your Edit</button></div>' +
+                '</div>';
+        }
+        function listHTML(arr, fn, what) {
+            if (!arr.length) return '<div class="empty">No ' + what + ' matches for ' + esc(meLbl) + ' (' + esc(line.lineDesc) + ').</div>';
+            const av = arr.filter(function (x) { return !bidders[x.partner.lineNbr]; }).length;
+            return '<div class="count">' + arr.length + ' ' + (arr.length === 1 ? 'match' : 'matches') + ': ' + av + ' available, ' + (arr.length - av) + ' taken. Available lines are listed first.</div>' + arr.map(fn).join('');
+        }
+
+        const css = 'body{font-family:Arial,sans-serif;background:#0f172a;color:#e5e7eb;margin:0;padding:16px 20px;}' +
+            'h1{margin:0 0 4px;color:#e94560;font-size:22px;}' +
+            '.sub{color:#9ca3af;font-size:13px;margin-bottom:12px;}' +
+            '.tabs{display:flex;gap:8px;margin:10px 0 14px;}' +
+            '.tab{padding:9px 16px;border:none;border-radius:6px;background:#334155;color:#fff;font-weight:bold;cursor:pointer;font-size:14px;}' +
+            '.tab.on{background:#7c3aed;}' +
+            '.count{color:#9ca3af;font-size:13px;margin-bottom:10px;}' +
+            '.card{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:12px 14px;margin-bottom:14px;}' +
+            '.card.is-taken{opacity:.78;}' +
+            '.ch{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;font-size:15px;}' +
+            '.st{font-size:12px;padding:3px 9px;border-radius:10px;font-weight:bold;}' +
+            '.st.avail{background:#14532d;color:#86efac;}.st.taken{background:#4b5563;color:#f3f4f6;}' +
+            '.wd{font-size:12px;color:#9ca3af;}' +
+            '.opts{display:flex;gap:6px;margin-bottom:8px;}' +
+            '.opt{padding:5px 11px;border:1px solid #475569;background:#0f172a;color:#cbd5e1;border-radius:5px;cursor:pointer;font-size:12px;}' +
+            '.opt.on{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:bold;}' +
+            'table{border-collapse:collapse;width:100%;table-layout:fixed;}' +
+            'th.rl{width:90px;text-align:left;font-size:12px;color:#e5e7eb;padding-right:6px;white-space:nowrap;}' +
+            'tr.me th.rl{color:#7dd3fc;}tr.pt th.rl{color:#fdba74;}' +
+            'th.dn{font-size:12px;color:#9ca3af;font-weight:normal;padding-bottom:3px;}th.dn span{display:block;font-size:9px;color:#64748b;}' +
+            'td.c{text-align:center;font-size:12px;font-weight:bold;padding:5px 1px;border:1px solid #0f172a;}' +
+            'td.c.moved{outline:3px solid #ef4444;outline-offset:-3px;}' +
+            'tr.sec td{font-size:11px;color:#9ca3af;padding:7px 0 3px;}' +
+            '.note{font-size:13px;color:#cbd5e1;margin-top:8px;}' +
+            '.act{margin-top:10px;}.go{padding:7px 14px;border:none;border-radius:6px;background:#7c3aed;color:#fff;font-weight:bold;cursor:pointer;}' +
+            '.empty{padding:20px;color:#9ca3af;font-style:italic;}' +
+            '.legend{font-size:12px;color:#9ca3af;margin-top:4px;}' +
+            '@media print{body{background:#fff;color:#000}.tabs,.opts,.act{display:none}.card{border:1px solid #999;page-break-inside:avoid}.pane{display:block!important}}';
+
+        const script =
+            'function showTab(t){document.querySelectorAll(".pane").forEach(function(p){p.style.display=p.id===t?"block":"none";});' +
+            'document.querySelectorAll(".tab").forEach(function(b){b.classList.toggle("on",b.getAttribute("data-tab")===t);});}' +
+            'document.addEventListener("click",function(e){var o=e.target.closest(".opt");if(o){var c=o.closest(".card"),k=o.getAttribute("data-show");' +
+            'c.querySelectorAll(".opt").forEach(function(b){b.classList.toggle("on",b===o);});' +
+            'c.querySelectorAll(".t2,.t3").forEach(function(r){r.style.display=r.classList.contains(k)?"":"none";});' +
+            'var g=c.querySelector(".go");if(g&&g.getAttribute("data-type")!=="2d")g.setAttribute("data-type",k==="t3"?"57-3":"57");return;}' +
+            'var b=e.target.closest(".go");if(!b)return;var op=window.opener;' +
+            'if(!op||op.closed||typeof op.buildYearOverviewHTML!=="function"){alert("Go back to the main Polish Bid page and open Swap Matches again. (The main page was closed or moved.)");return;}' +
+            'var html=op.buildYearOverviewHTML(b.getAttribute("data-a"));if(!html)return;' +
+            'try{sessionStorage.setItem("yourEditAutoSwap",JSON.stringify({line:b.getAttribute("data-a"),partner:b.getAttribute("data-b"),type:b.getAttribute("data-type")}));}catch(x){}' +
+            'var u=URL.createObjectURL(new Blob([html],{type:"text/html;charset=utf-8"}));var w=window.open(u,"_blank");' +
+            'if(!w){try{sessionStorage.removeItem("yourEditAutoSwap");}catch(x){}alert("Your browser blocked the new tab. Allow pop-ups for this site and try again.");}});';
+
+        const title = 'Swap Matches - Line ' + num(line) + ' ' + line.lineDesc;
+        const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>' + css + '</style></head><body>' +
+            '<h1>&#128260; Swap Matches: Line ' + esc(num(line)) + ' (' + esc(line.lineDesc) + ') ' + statusHTML(line) + '</h1>' +
+            '<div class="sub">' + bidYear + '-' + (bidYear + 1) + ' bid. Each match shows your line next to theirs on the 12-day pattern, and how both lines look after the swap. ' +
+            line.lineDesc + ' lines only match other ' + line.lineDesc + ' lines. The pattern repeats all year: day 1 is Apr 1, Apr 13, Apr 25 and so on.</div>' +
+            '<div class="tabs"><button class="tab on" data-tab="p57" onclick="showTab(\'p57\')">5 On / 7 Off (' + m.fiveSeven.length + ')</button>' +
+            '<button class="tab" data-tab="p2d" onclick="showTab(\'p2d\')">2-Day Pickup (' + m.twoDay.length + ')</button>' +
+            '<button class="tab" onclick="window.print()" style="margin-left:auto;background:#475569;">&#128424; Print</button></div>' +
+            '<div class="pane" id="p57"><div class="legend">5 On / 7 Off: you each trade a block so both of you work 5 days in a row, then get 7 days off. Every match can be done two ways. Use the buttons on each card to see both.</div><br>' + listHTML(m.fiveSeven, card57, '5 On / 7 Off') + '</div>' +
+            '<div class="pane" id="p2d" style="display:none"><div class="legend">2-Day Pickup: your 2-day week and theirs are back to back. You take turns working all 4 days while the other is off.</div><br>' + listHTML(m.twoDay, card2, '2-Day Pickup') + '</div>' +
+            '<script>' + script + '<\/script></body></html>';
+        w.document.open();
+        w.document.write(doc);
+        w.document.close();
+    }
+
     function openAutoSwapFromCompare(lineA, lineB) {
         const type = currentSwapCategory === 'twoDayPickup' ? '2d' : '57';
         try { sessionStorage.setItem('yourEditAutoSwap', JSON.stringify({ line: lineA, partner: lineB, type: type })); } catch (e) {}
@@ -3598,7 +3804,8 @@ function isLineConfirmed(lineNbr) {
     }
 
     // Export full line data as HTML with tabs (Schedule, Summary, Year Overview)
-    function exportYearOverviewHTML(lineNbr) {
+    // Builds the Your Edit page for a line (returns the HTML, or nothing if the line isn't found)
+    function buildYearOverviewHTML(lineNbr) {
         const calData = ALL_LINES_CALENDAR[lineNbr];
         if (!calData) {
             alert('Calendar data not found for line ' + lineNbr);
@@ -6915,6 +7122,12 @@ window.addEventListener('DOMContentLoaded', function () {
 </body>
 </html>`;
 
+        return html;
+    }
+
+    function exportYearOverviewHTML(lineNbr) {
+        const html = buildYearOverviewHTML(lineNbr);
+        if (!html) return;
         // Create blob URL and open in same tab (no popup issues)
         const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
         const blobUrl = URL.createObjectURL(blob);
