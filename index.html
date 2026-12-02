@@ -128,7 +128,8 @@
             <div class="panel">
                 <div class="panel-header">All Lines <span style="font-weight:normal; font-size:11px; color:#888;">(*Click Desc for year calendar)</span></div>
                 <div class="panel-content" id="linesPanel">
-                    <!-- Holiday subheaders - dynamically generated from HOLIDAY_PATTERN_MAP -->
+                    <!-- Holiday subheaders + column header stay pinned while the lines scroll -->
+                    <div class="lines-sticky">
                     <div id="holidaySubheaders"></div>
                     <div class="lines-header" style="display:grid; grid-template-columns:35px 25px 70px 70px repeat(12,1fr); gap:2px; padding:5px 4px; background:#0f3460; border-radius:5px; margin-bottom:2px; font-size:11px; color:#4ecca3; font-weight:bold; text-align:center;">
                         <span>Line</span>
@@ -138,6 +139,7 @@
                         <span>1</span><span>2</span><span>3</span><span>4</span>
                         <span>5</span><span>6</span><span>7</span><span>8</span>
                         <span>9</span><span>10</span><span>11</span><span>12</span>
+                    </div>
                     </div>
                     <div id="allLinesList"></div>
                 </div>

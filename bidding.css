@@ -1565,3 +1565,66 @@
         #myLifeTypeBtns button { background: #16213e; color: #9ca3af; border: none; padding: 5px 11px; font-size: 12px; font-weight: bold; cursor: pointer; }
         #myLifeTypeBtns button + button { border-left: 1px solid #334155; }
         #myLifeTypeBtns button.on { background: #ec4899; color: #fff; }
+
+        /* ============================================================
+           FROZEN TOP + TWO SCROLLING PANES (wide screens)
+           The top block (title through Line Summary) and the footer stay put.
+           Seniority List and All Lines each scroll on their own, and their
+           column headings stay pinned. Narrow screens keep normal scrolling.
+           ============================================================ */
+        @media (min-width: 901px) {
+            html, body { height: 100%; }
+            body { height: 100vh; min-height: 0; overflow: hidden; }
+            body > *:not(.main-wrapper) { flex-shrink: 0; }
+            .main-wrapper {
+                flex: 1 1 auto;
+                min-height: 0;
+                overflow: hidden;
+                padding: 10px 15px;
+                display: flex;
+            }
+            .main-wrapper > .main-container {
+                flex: 1;
+                min-height: 0 !important;
+                height: 100%;
+                grid-template-rows: minmax(0, 1fr);
+            }
+            /* room for the Seniority List's own scrollbar */
+            .main-wrapper > .main-container { grid-template-columns: 236px 1fr !important; }
+            .main-wrapper > .main-container.with-history { grid-template-columns: 286px 1fr !important; }
+            .main-container > .panel {
+                display: flex;
+                flex-direction: column;
+                min-height: 0;
+                min-width: 0;
+            }
+            .main-container > .panel > .panel-header { flex-shrink: 0; }
+            .main-container > .panel > .panel-content {
+                flex: 1 1 auto;
+                min-height: 0;
+                overflow-y: auto;
+                overflow-x: auto;
+                padding-top: 0;
+                scrollbar-gutter: stable;
+            }
+            /* pinned column headings inside each pane */
+            #seniorityPanel > .entry-header {
+                position: sticky;
+                top: 0;
+                z-index: 5;
+                box-shadow: 0 4px 0 #16213e;
+                margin-top: 0;
+            }
+            #seniorityPanel { border-top: 8px solid #16213e; }
+            #linesPanel { border-top: 0; }
+            #linesPanel > .lines-sticky {
+                position: sticky;
+                top: 0;
+                z-index: 5;
+                background: #16213e;
+                padding-top: 8px;
+                box-shadow: 0 4px 0 #16213e;
+            }
+            /* a little room under the last row */
+            #group2List, #allLinesList { padding-bottom: 12px; }
+        }
