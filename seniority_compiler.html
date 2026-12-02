@@ -201,6 +201,24 @@
                 <div id="loadedInfo" class="loaded-info hidden"></div>
             </div>
 
+            <div class="step-section" style="border-left:4px solid #3498db;">
+                <h2>Quick change to the published list</h2>
+                <p style="color:#888; margin-bottom:12px;">For a small change, like someone leaving (make their seat <b>VACANT</b>), filling a vacancy, or fixing a name, edit the list that's already live. No PAFCA paste needed. Everyone's line picks stay with them.</p>
+                <button class="btn btn-blue" onclick="startQuickEdit()" style="font-size:14px;">&#9999;&#65039; Quick Edit Published List</button>
+            </div>
+
+            <div class="step-section hidden" id="quickEditSection" style="border:2px solid #3498db;">
+                <h2>&#9999;&#65039; Quick Edit: Published List</h2>
+                <p style="color:#888; margin-bottom:10px;"><b>Make Vacant</b> keeps everyone's number the same. <b>&#10005;</b> removes a seat and moves everyone below up one. Nothing is saved until you click <b>Publish Changes</b>, and a backup file downloads first.</p>
+                <div id="qeStatus" style="margin:6px 0;"></div>
+                <div id="qeSummary" style="background:#16213e; border-radius:8px; padding:10px 14px; margin:8px 0 12px;"></div>
+                <div style="display:flex; gap:10px; margin-bottom:12px;">
+                    <button class="btn btn-primary" id="qePublishBtn" onclick="qePublish()" disabled>&#9729;&#65039; Publish Changes</button>
+                    <button class="btn btn-secondary" onclick="qeCancel()">Cancel</button>
+                </div>
+                <div id="qeTables"></div>
+            </div>
+
             <div class="step-section hidden" id="pasteSection">
                 <h2>Step 2: Paste PAFCA Office Seniority Data</h2>
                 <div class="instructions">
@@ -922,6 +940,258 @@
         }
 
         // ==================== END DRAFT FUNCTIONS ====================
+
+        // ==================== QUICK EDIT PUBLISHED LIST ====================
+        // Small changes (make someone VACANT, fill a vacancy, fix a name, add/remove/move a seat)
+        // straight on the published list. Line picks follow each SEAT's person, never by name.
+        // A backup file is downloaded before anything is saved.
+        let QE = null;
+
+        function qeEsc(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+        const QE_VACANT = '(VACANT)';
+        let qeSeq = 0;
+
+        async function startQuickEdit() {
+            const st = document.getElementById('qeStatus');
+            document.getElementById('quickEditSection').classList.remove('hidden');
+            st.innerHTML = '<span style="color:#f39c12;">Loading the published list from Firebase...</span>';
+            try {
+                const baseUrl = getFirebaseUrl();
+                const [sRes, bRes] = await Promise.all([
+                    fetch(`${baseUrl}${getSeniorityPath()}`, { cache: 'no-store' }),
+                    fetch(`${baseUrl}${getBidDataPath()}`, { cache: 'no-store' })
+                ]);
+                const sen = sRes.ok ? await sRes.json() : null;
+                const bid = bRes.ok ? (await bRes.json()) || {} : {};
+                if (!sen || !Array.isArray(sen.GROUP1) || !sen.GROUP1.length) {
+                    st.innerHTML = `<span style="color:#e74c3c;">No published seniority list was found at ${qeEsc(getSeniorityPath())}. Build one with the steps below first.</span>`;
+                    return;
+                }
+                const toRows = (grp, pre) => grp.filter(Boolean).slice().sort((a, b) => a.nbr - b.nbr)
+                    .map(p => ({ id: ++qeSeq, name: p.name, origName: p.name, origKey: `${pre}-${p.nbr}`, origNbr: p.nbr }));
+                QE = {
+                    sen: sen, bid: bid,
+                    snapshot: JSON.stringify({ g1: sen.GROUP1, g2: sen.GROUP2 || [] }),
+                    rows: { g1: toRows(sen.GROUP1, 'g1'), g2: toRows(sen.GROUP2 || [], 'g2') }
+                };
+                st.innerHTML = '';
+                ['pasteSection', 'step3', 'step4', 'step5'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hidden'); });
+                renderQuickEdit();
+                document.getElementById('quickEditSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            } catch (e) {
+                st.innerHTML = `<span style="color:#e74c3c;">Could not load from Firebase: ${qeEsc(e.message)}</span>`;
+            }
+        }
+
+        function qeLineOf(key) {
+            const a = (QE.bid && QE.bid.assignments) || {};
+            return key ? a[key] || null : null;
+        }
+        function qeLineLabel(lineKey) {
+            if (!lineKey) return '';
+            const m = String(lineKey).match(/^(\d+)-(.+)$/);
+            return m ? `Line ${m[1]} ${m[2]}` : `Line ${lineKey}`;
+        }
+        function qeIsVacant(name) { return String(name || '').trim().toUpperCase() === QE_VACANT; }
+
+        // What happens to each seat's line pick when published
+        function qeKeepsPick(r) {
+            if (!r.origKey) return false;                                 // brand-new seat
+            if (qeIsVacant(r.name)) return false;                          // now vacant
+            if (qeIsVacant(r.origName)) return false;                      // was vacant, now filled
+            return true;                                                   // same person (maybe renamed or moved)
+        }
+
+        function qeChanges() {
+            const out = [];
+            ['g1', 'g2'].forEach(g => {
+                const grp = g === 'g1' ? 'SSOM' : 'SOM';
+                const origKeys = {};
+                const origList = (g === 'g1' ? QE.sen.GROUP1 : QE.sen.GROUP2 || []).filter(Boolean);
+                origList.forEach(p => { origKeys[`${g}-${p.nbr}`] = p; });
+                const kept = {};
+                QE.rows[g].forEach((r, i) => {
+                    const nbr = i + 1, line = qeLineOf(r.origKey);
+                    if (r.origKey) kept[r.origKey] = true;
+                    if (!r.origKey) { out.push(`${grp} #${nbr}: new seat added (${qeEsc(r.name)})`); return; }
+                    if (qeIsVacant(r.name) && !qeIsVacant(r.origName)) {
+                        out.push(`${grp} #${nbr}: <b>${qeEsc(r.origName)}</b> &rarr; <b>${QE_VACANT}</b>` + (line ? `. Their pick, <b>${qeLineLabel(line)}</b>, becomes available.` : '. They had no line picked.'));
+                    } else if (qeIsVacant(r.origName) && !qeIsVacant(r.name)) {
+                        out.push(`${grp} #${nbr}: vacancy filled by <b>${qeEsc(r.name)}</b>`);
+                    } else if (r.name !== r.origName) {
+                        out.push(`${grp} #${nbr}: name changed ${qeEsc(r.origName)} &rarr; <b>${qeEsc(r.name)}</b>` + (line ? ` (keeps ${qeLineLabel(line)})` : ''));
+                    }
+                    if (r.origNbr !== nbr && !qeIsVacant(r.name)) out.push(`${grp}: ${qeEsc(r.name)} moves from #${r.origNbr} to #${nbr}` + (line && qeKeepsPick(r) ? ` (keeps ${qeLineLabel(line)})` : ''));
+                });
+                Object.keys(origKeys).forEach(k => {
+                    if (kept[k]) return;
+                    const p = origKeys[k], line = qeLineOf(k);
+                    out.push(`${grp} #${p.nbr}: <b>${qeEsc(p.name)}</b> removed from the list` + (line ? `. Their pick, <b>${qeLineLabel(line)}</b>, becomes available.` : ''));
+                });
+            });
+            return out;
+        }
+
+        function renderQuickEdit() {
+            const box = document.getElementById('qeTables');
+            const table = (g, title) => {
+                let h = `<div style="flex:1; min-width:380px;"><h3 style="color:#4ecca3; margin:6px 0;">${title} (${QE.rows[g].length})</h3>
+                    <table style="width:100%; border-collapse:collapse; font-size:13px;">
+                    <tr style="background:#0f3460; color:#4ecca3;"><th style="padding:6px;">#</th><th style="text-align:left;">Name</th><th style="text-align:left;">Line picked</th><th></th></tr>`;
+                QE.rows[g].forEach((r, i) => {
+                    const nbr = i + 1, vac = qeIsVacant(r.name), line = qeLineOf(r.origKey);
+                    const changed = !r.origKey || r.name !== r.origName || r.origNbr !== nbr;
+                    const pick = line && qeKeepsPick(r) ? `<span style="color:#4ecca3;">${qeLineLabel(line)}</span>`
+                        : line ? `<span style="color:#f39c12; text-decoration:line-through;">${qeLineLabel(line)}</span> <span style="color:#f39c12; font-size:11px;">frees up</span>` : '<span style="color:#666;">&mdash;</span>';
+                    h += `<tr style="border-bottom:1px solid #0f3460; ${changed ? 'background:#3b2f0b;' : ''}">
+                        <td style="padding:5px; text-align:center; color:#888;">${nbr}${r.origKey && r.origNbr !== nbr ? `<div style="font-size:10px;color:#f39c12;">was ${r.origNbr}</div>` : ''}</td>
+                        <td style="${vac ? 'color:#f39c12; font-style:italic;' : ''}">${qeEsc(r.name)}${r.name !== r.origName && r.origKey ? `<div style="font-size:10px;color:#888;">was ${qeEsc(r.origName)}</div>` : ''}${!r.origKey ? '<div style="font-size:10px;color:#4ecca3;">new seat</div>' : ''}</td>
+                        <td>${pick}</td>
+                        <td style="white-space:nowrap; text-align:right;">
+                            ${vac ? `<button class="btn btn-sm btn-primary" onclick="qeRename('${g}',${r.id})" title="Put a person in this seat">Fill</button>`
+                                  : `<button class="btn btn-sm btn-orange" onclick="qeVacate('${g}',${r.id})" title="Leave the seat empty for now; everyone keeps their number">Make Vacant</button>
+                                     <button class="btn btn-sm btn-secondary" onclick="qeRename('${g}',${r.id})" title="Fix the spelling of this name">&#9998;</button>`}
+                            <button class="btn btn-sm btn-secondary" onclick="qeMove('${g}',${r.id},-1)" ${i === 0 ? 'disabled' : ''} title="Move up one">&#8593;</button>
+                            <button class="btn btn-sm btn-secondary" onclick="qeMove('${g}',${r.id},1)" ${i === QE.rows[g].length - 1 ? 'disabled' : ''} title="Move down one">&#8595;</button>
+                            <button class="btn btn-sm btn-secondary" onclick="qeInsert('${g}',${r.id})" title="Add a vacant seat right below this one">+</button>
+                            <button class="btn btn-sm btn-danger" onclick="qeRemove('${g}',${r.id})" title="Take this seat off the list; everyone below moves up one">&#10005;</button>
+                        </td></tr>`;
+                });
+                return h + '</table></div>';
+            };
+            box.innerHTML = `<div style="display:flex; gap:20px; flex-wrap:wrap;">${table('g1', 'SSOM')}${table('g2', 'SOM')}</div>`;
+            const ch = qeChanges();
+            document.getElementById('qeSummary').innerHTML = ch.length
+                ? `<h3 style="color:#f39c12; margin:0 0 6px;">Changes waiting to publish (${ch.length})</h3><ul style="margin:0 0 0 18px; line-height:1.6;">${ch.map(c => `<li>${c}</li>`).join('')}</ul>`
+                : '<span style="color:#888;">No changes yet. Use <b>Make Vacant</b> on a person to leave their seat empty for now.</span>';
+            document.getElementById('qePublishBtn').disabled = !ch.length;
+        }
+
+        function qeFind(g, id) { return QE.rows[g].findIndex(r => r.id === id); }
+        function qeVacate(g, id) {
+            const r = QE.rows[g][qeFind(g, id)], line = qeLineOf(r.origKey);
+            if (line && qeKeepsPick(r) && !confirm(`${r.name} has ${qeLineLabel(line)} picked.\n\nMaking this seat VACANT frees that line for someone else. Continue?`)) return;
+            r.name = QE_VACANT;
+            renderQuickEdit();
+        }
+        function qeRename(g, id) {
+            const r = QE.rows[g][qeFind(g, id)];
+            const v = prompt(qeIsVacant(r.name) ? 'Who goes in this seat? Use the short form, LAST, FIR (example: SMIT, JOH)' : 'Correct the name (short form, LAST, FIR):', qeIsVacant(r.name) ? '' : r.name);
+            if (v === null) return;
+            const name = v.trim().toUpperCase();
+            if (!name) return;
+            if (!/^[A-Z' .-]+, ?[A-Z' .-]+$/.test(name) && name !== QE_VACANT) { alert('Please use the short form LAST, FIR (example: SMIT, JOH).'); return; }
+            r.name = name.replace(/, ?/, ', ');
+            renderQuickEdit();
+        }
+        function qeMove(g, id, d) {
+            const i = qeFind(g, id), j = i + d, a = QE.rows[g];
+            if (j < 0 || j >= a.length) return;
+            [a[i], a[j]] = [a[j], a[i]];
+            renderQuickEdit();
+        }
+        function qeInsert(g, id) {
+            const i = qeFind(g, id);
+            QE.rows[g].splice(i + 1, 0, { id: ++qeSeq, name: QE_VACANT, origName: QE_VACANT, origKey: null, origNbr: null });
+            renderQuickEdit();
+        }
+        function qeRemove(g, id) {
+            const i = qeFind(g, id), r = QE.rows[g][i], line = qeLineOf(r.origKey);
+            if (!confirm(`Take seat #${i + 1} (${r.name}) off the list?\n\nEveryone below moves up one number (their line picks go with them).` +
+                (line && qeKeepsPick(r) ? `\n\n${qeLineLabel(line)} becomes available.` : '') +
+                `\n\nTip: to keep everyone's numbers the same, use Make Vacant instead.`)) return;
+            QE.rows[g].splice(i, 1);
+            renderQuickEdit();
+        }
+        function qeCancel() {
+            if (QE && qeChanges().length && !confirm('Throw away these changes?')) return;
+            QE = null;
+            document.getElementById('quickEditSection').classList.add('hidden');
+        }
+
+        async function qePublish() {
+            const ch = qeChanges();
+            if (!ch.length) return;
+            const plain = ch.map(c => '- ' + c.replace(/<[^>]+>/g, '').replace(/&rarr;/g, '->').replace(/&amp;/g, '&')).join('\n');
+            if (!confirm(`Publish these changes to the ${BID_CONFIG.getBidYear()}-${BID_CONFIG.getBidYear() + 1} bid?\n\n${plain}\n\nA backup file will download first.`)) return;
+            const st = document.getElementById('qeStatus');
+            st.innerHTML = '<span style="color:#f39c12;">Checking nobody else changed the list...</span>';
+            try {
+                const baseUrl = getFirebaseUrl(), senPath = getSeniorityPath(), bidPath = getBidDataPath();
+                const [sRes, bRes] = await Promise.all([fetch(`${baseUrl}${senPath}`, { cache: 'no-store' }), fetch(`${baseUrl}${bidPath}`, { cache: 'no-store' })]);
+                const sen = sRes.ok ? await sRes.json() : null;
+                const bid = bRes.ok ? (await bRes.json()) || {} : {};
+                if (!sen || JSON.stringify({ g1: sen.GROUP1, g2: sen.GROUP2 || [] }) !== QE.snapshot) {
+                    st.innerHTML = '<span style="color:#e74c3c;">The seniority list changed in Firebase since you opened Quick Edit. Nothing was saved. Click Quick Edit again to start from the latest list.</span>';
+                    return;
+                }
+                // 1. Backup first
+                const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+                downloadFile(JSON.stringify({
+                    app: 'PolishBid-SeniorityBackup', bidYear: BID_CONFIG.getBidYear(), savedAt: new Date().toISOString(),
+                    seniorityPath: senPath, bidDataPath: bidPath, seniority: sen,
+                    bid: { assignments: bid.assignments || {}, confirmations: bid.confirmations || {}, bidHistory: bid.bidHistory || {}, rollbackStack: bid.rollbackStack || [] }
+                }, null, 2), `seniority_backup_${BID_CONFIG.getBidYear()}_${stamp}.json`, 'application/json');
+
+                // 2. New lists + line picks that follow each seat's person
+                const A = bid.assignments || {}, C = bid.confirmations || {}, H = bid.bidHistory || {};
+                const nA = {}, nC = {}, nH = {};
+                // picks of seats that weren't touched by this edit stay exactly as they are
+                const touchedOrig = {};
+                ['g1', 'g2'].forEach(g => (g === 'g1' ? sen.GROUP1 : sen.GROUP2 || []).filter(Boolean).forEach(p => { touchedOrig[`${g}-${p.nbr}`] = true; }));
+                Object.keys(A).forEach(k => { if (!touchedOrig[k]) nA[k] = A[k]; });
+                Object.keys(C).forEach(k => { if (!touchedOrig[k]) nC[k] = C[k]; });
+                Object.keys(H).forEach(k => { if (!touchedOrig[k]) nH[k] = H[k]; });
+                let moved = 0, freed = 0;
+                const lists = {};
+                ['g1', 'g2'].forEach(g => {
+                    lists[g] = QE.rows[g].map((r, i) => ({ nbr: i + 1, name: r.name }));
+                    QE.rows[g].forEach((r, i) => {
+                        const newKey = `${g}-${i + 1}`;
+                        if (!r.origKey) return;
+                        if (qeKeepsPick(r)) {
+                            if (A[r.origKey] !== undefined) { nA[newKey] = A[r.origKey]; if (newKey !== r.origKey) moved++; }
+                            if (C[r.origKey] !== undefined) nC[newKey] = C[r.origKey];
+                            if (H[r.origKey] !== undefined) nH[newKey] = H[r.origKey];
+                        } else if (A[r.origKey] !== undefined) freed++;
+                    });
+                });
+                // removed seats free their lines too
+                ['g1', 'g2'].forEach(g => {
+                    const left = {}; QE.rows[g].forEach(r => { if (r.origKey) left[r.origKey] = true; });
+                    (g === 'g1' ? sen.GROUP1 : sen.GROUP2 || []).filter(Boolean).forEach(p => { const k = `${g}-${p.nbr}`; if (!left[k] && A[k] !== undefined) freed++; });
+                });
+                const anyMove = ['g1', 'g2'].some(g => QE.rows[g].some((r, i) => !r.origKey || r.origNbr !== i + 1)) ||
+                    ['g1', 'g2'].some(g => QE.rows[g].length !== (g === 'g1' ? sen.GROUP1 : sen.GROUP2 || []).filter(Boolean).length);
+
+                st.innerHTML = '<span style="color:#f39c12;">Saving to Firebase...</span>';
+                const newSen = Object.assign({}, sen, {
+                    GROUP1: lists.g1, GROUP2: lists.g2, lastUpdated: new Date().toISOString(),
+                    ssomCount: lists.g1.length, somCount: lists.g2.length
+                });
+                const r1 = await fetch(`${baseUrl}${senPath}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newSen) });
+                if (!r1.ok) throw new Error('Saving the seniority list failed (' + r1.status + ')');
+                const patch = {
+                    assignments: nA, confirmations: nC, bidHistory: nH, lastUpdated: new Date().toISOString(),
+                    migrationNote: `Quick edit ${new Date().toISOString()}: ${ch.length} change(s); picks follow each seat's person`
+                };
+                if (anyMove) patch.rollbackStack = [];   // numbers moved, so old undo steps no longer line up
+                const r2 = await fetch(`${baseUrl}${bidPath}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+                if (!r2.ok) throw new Error('Saving the line picks failed (' + r2.status + '). Your backup file has the old data.');
+
+                st.innerHTML = `<span style="color:#2ecc71;">&#9989; Published! ${ch.length} change(s) saved to ${qeEsc(senPath)}.</span><br>
+                    <span style="font-size:12px; color:#aaa;">SSOM: ${lists.g1.length} | SOM: ${lists.g2.length} &middot; ${freed} line pick(s) freed up &middot; ${moved} pick(s) moved with their person &middot; backup file downloaded.<br>
+                    Refresh the bid app to see it.</span>`;
+                QE = null;
+                document.getElementById('qeTables').innerHTML = '';
+                document.getElementById('qeSummary').innerHTML = '';
+                document.getElementById('qePublishBtn').disabled = true;
+            } catch (e) {
+                st.innerHTML = `<span style="color:#e74c3c;">&#10060; ${qeEsc(e.message)}</span>`;
+            }
+        }
+        // ==================== END QUICK EDIT ====================
+
 
         function downloadFile(content, filename, type) {
             const blob = new Blob([content], { type }); const url = URL.createObjectURL(blob);
