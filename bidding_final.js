@@ -3446,6 +3446,11 @@ function isLineConfirmed(lineNbr) {
                     if (r) m[d] = r.dir === 'receive' ? 'SW-OFF' : 'SW-' + (r.shift || '');
                 });
             });
+            (plan.crossSwaps || []).forEach(function (x) {
+                if (!x || !x.from || !x.to || !x.date) return;
+                (o[x.from] || (o[x.from] = {}))[x.date] = 'SW-OFF';
+                (o[x.to] || (o[x.to] = {}))[x.date] = 'SW-' + (x.shift || '');
+            });
             return o;
         }
 
@@ -5025,7 +5030,11 @@ body.print-legal .year-table td.day-num { font-size: 11px; height: 18px; }
 .compare-row { display: none; }
 .compare-row.visible { display: table-row; }
 .compare-row td { background: #ffe4b5 !important; font-size: 9px; height: 18px; }
-.compare-row .month-label { background: #ff8c00 !important; color: #fff; font-weight: bold; }
+.compare-row .month-label { background: #ff8c00 !important; color: #fff; font-weight: bold; cursor: pointer; }
+.compare-row[data-slot="1"] .month-label { background: #0d9488 !important; }
+.compare-row[data-slot="2"] .month-label { background: #7c3aed !important; }
+.compare-row.active-row .month-label { box-shadow: inset 0 0 0 2px #fff; text-decoration: underline; }
+.compare-row + .compare-row td { border-top: 1px solid #e0b877; }
 .compare-row .compare-cell { cursor: grab; }
 .compare-row .compare-cell:hover { outline: 2px solid #9b59b6; }
 .compare-row .compare-cell.off-day { background: #ffd89b !important; color: #999; }
@@ -5299,17 +5308,19 @@ ${shiftPaletteHTML}    <div class="drag-palette no-print" style="background:#e8e
             }
             html += '<td class="month-label">' + monthAbbrev + '</td></tr>\n';
 
-            // Comparison row (hidden by default)
-            html += '<tr class="compare-row" data-month="' + monthIdx + '" data-year="' + year + '"><td class="month-label">CMP</td>';
-            for (var d = 1; d <= 31; d++) {
-                if (d <= daysInMonth) {
-                    var dateStr = year + '-' + (monthIdx + 1) + '-' + d;
-                    html += '<td class="compare-cell" data-date="' + dateStr + '">--</td>';
-                } else {
-                    html += '<td style="background:#ccc;"></td>';
+            // Partner rows: up to 3 swap partners show at once (hidden until a partner is added)
+            for (var slot = 0; slot < 3; slot++) {
+                html += '<tr class="compare-row" data-slot="' + slot + '" data-month="' + monthIdx + '" data-year="' + year + '"><td class="month-label">CMP</td>';
+                for (var d = 1; d <= 31; d++) {
+                    if (d <= daysInMonth) {
+                        var dateStr = year + '-' + (monthIdx + 1) + '-' + d;
+                        html += '<td class="compare-cell" data-date="' + dateStr + '">--</td>';
+                    } else {
+                        html += '<td style="background:#ccc;"></td>';
+                    }
                 }
+                html += '<td class="month-label">CMP</td></tr>\n';
             }
-            html += '<td class="month-label">CMP</td></tr>\n';
         });
 
         // Footer row
@@ -5441,12 +5452,13 @@ function captureState() {
             classes: cells[i].className.replace(/\\b(swap-selected|drag-over)\\b/g, '').replace(/\\s+/g, ' ').trim()
         });
     }
-    var swaps = {}, edits = {};
+    var swaps = {}, edits = {}, shows = {};
     for (var p = 0; p < swapPartners.length; p++) {
         swaps[swapPartners[p].lineKey] = JSON.parse(JSON.stringify(swapPartners[p].swaps || {}));
         edits[swapPartners[p].lineKey] = JSON.parse(JSON.stringify(swapPartners[p].edits || {}));
+        shows[swapPartners[p].lineKey] = swapPartners[p].show !== false;
     }
-    return { cells: result, swaps: swaps, edits: edits, active: activePartner ? activePartner.lineKey : null };
+    return { cells: result, swaps: swaps, edits: edits, shows: shows, crossSwaps: JSON.parse(JSON.stringify(crossSwaps)), active: activePartner ? activePartner.lineKey : null };
 }
 
 function restoreState(state) {
@@ -5476,10 +5488,17 @@ function restoreState(state) {
         swapPartners[p].swaps = JSON.parse(JSON.stringify(saved[swapPartners[p].lineKey] || {}));
         swapPartners[p].edits = JSON.parse(JSON.stringify(savedEdits[swapPartners[p].lineKey] || {}));
     }
+    var shows = (state && state.shows) || {};
+    for (var sp = 0; sp < swapPartners.length; sp++) {
+        if (shows[swapPartners[sp].lineKey] !== undefined) swapPartners[sp].show = shows[swapPartners[sp].lineKey];
+    }
+    crossSwaps = (state && state.crossSwaps ? JSON.parse(JSON.stringify(state.crossSwaps)) : [])
+        .filter(function (x) { return partnerByKey(x.from) && partnerByKey(x.to); });
     if (state && state.active) {
         for (var a = 0; a < swapPartners.length; a++) if (swapPartners[a].lineKey === state.active) activePartner = swapPartners[a];
     }
     if (activePartner && swapPartners.indexOf(activePartner) === -1) activePartner = null;
+    if (!activePartner && swapPartners.length) activePartner = shownPartners()[0] || swapPartners[0];
     refreshPartnerViews();
 }
 
@@ -6121,6 +6140,7 @@ var CURRENT_LINE = '${displayNum}';
 var comparisonLineData = null;
 var swapPartners = [];
 var activePartner = null;
+var crossSwaps = [];   // trades between two partner lines: { from, to, date, shift }
 
 // Seasonal desks data for proper shift transformation
 var SEASONAL_DESKS = ${JSON.stringify(window.SEASONAL_DESKS || [])};
@@ -6295,86 +6315,71 @@ function addSwapPartner() {
         alert('Please select a line from the dropdown');
         return;
     }
-
-    // Check if already added
-    var alreadyExists = false;
-    for (var i = 0; i < swapPartners.length; i++) {
-        if (swapPartners[i].lineKey === lineKey) { alreadyExists = true; break; }
-    }
-    if (alreadyExists) {
+    if (partnerByKey(lineKey)) {
         alert('This line is already added as a swap partner');
         return;
     }
-
     var lineInfo = allLinesData[lineKey];
     if (!lineInfo || !lineInfo.days || lineInfo.days.length === 0) {
         alert('Error loading line: No data for this line');
         return;
     }
-
-    var displayLabel = lineInfo.displayNum + '-' + lineInfo.lineDesc;
-
-    // Add to partners array
+    var showIt = shownPartners().length < PARTNER_ROWS;
     var partner = {
         lineKey: lineKey,
-        displayLabel: displayLabel,
+        displayLabel: lineInfo.displayNum + '-' + lineInfo.lineDesc,
         displayNum: lineInfo.displayNum,
         data: { days: lineInfo.days, lineKey: lineKey },
-        swaps: {}      // partner date -> { dir: 'give'|'receive', mainDate, mainBefore, shift }
+        swaps: {},      // partner date -> { dir: 'give'|'receive', mainDate, mainBefore, shift }
+        edits: {},
+        show: showIt
     };
     swapPartners.push(partner);
-
-    // Update the partners panel
-    updatePartnersPanel();
-
-    // Display this partner
     setActivePartner(lineKey);
-
-    // Reset dropdown
     select.value = '';
     document.getElementById('partnerDropdownText').textContent = '-- Select a line --';
     document.getElementById('comparePreview').style.display = 'none';
+    if (!showIt) showPlanToast('L' + partner.displayNum + ' was added. 3 partner lines are already showing, so tick Show on its tab (and untick another) to see its row.');
 }
 
 function setActivePartner(lineKey) {
-    var partner = null;
-    for (var i = 0; i < swapPartners.length; i++) {
-        if (swapPartners[i].lineKey === lineKey) { partner = swapPartners[i]; break; }
-    }
+    var partner = partnerByKey(lineKey);
     if (!partner) return;
-
     activePartner = partner;
     comparisonLineData = partner.data;
-    displayComparisonLine(partner.displayLabel, partner.data);
+    renderPartnerRows();
+    updatePartnersPanel();
+}
 
-    // Update active styling in panel
+function togglePartnerShow(lineKey) {
+    var p = partnerByKey(lineKey);
+    if (!p) return;
+    if (p.show !== false) p.show = false;
+    else {
+        if (shownPartners().length >= PARTNER_ROWS) { alert('Up to 3 partner lines can show at once. Untick Show on one of them first.'); updatePartnersPanel(); return; }
+        p.show = true;
+    }
+    renderPartnerRows();
     updatePartnersPanel();
 }
 
 function removeSwapPartner(lineKey) {
-    for (var k = 0; k < swapPartners.length; k++) {
-        if (swapPartners[k].lineKey === lineKey && (Object.keys(swapPartners[k].swaps || {}).length || Object.keys(swapPartners[k].edits || {}).length)) {
-            if (!confirm('Remove L' + swapPartners[k].displayNum + '? Your swaps with this line stay on your schedule, but they will no longer be tracked or counted, and any changes you made on their line are dropped.')) return;
-        }
+    var p = partnerByKey(lineKey);
+    if (!p) return;
+    var nx = crossSwaps.filter(function (x) { return x.from === lineKey || x.to === lineKey; }).length;
+    if (Object.keys(p.swaps || {}).length || Object.keys(p.edits || {}).length || nx) {
+        if (!confirm('Remove L' + p.displayNum + '? Your swaps with this line stay on your schedule, but they will no longer be tracked or counted' +
+            (nx ? ', its ' + nx + ' trade(s) with your other partner lines are undone' : '') + ', and any changes you made on their line are dropped.')) return;
     }
-    var filtered = [];
-    for (var i = 0; i < swapPartners.length; i++) {
-        if (swapPartners[i].lineKey !== lineKey) { filtered.push(swapPartners[i]); }
+    swapPartners = swapPartners.filter(function (q) { return q.lineKey !== lineKey; });
+    crossSwaps = crossSwaps.filter(function (x) { return x.from !== lineKey && x.to !== lineKey; });
+    if (activePartner === p) activePartner = shownPartners()[0] || swapPartners[0] || null;
+    if (!swapPartners.length) clearComparisonLine();
+    else {
+        if (activePartner) comparisonLineData = activePartner.data;
+        renderPartnerRows();
     }
-    swapPartners = filtered;
-
-    if (activePartner && activePartner.lineKey === lineKey) {
-        activePartner = null;
-        comparisonLineData = null;
-        clearComparisonLine();
-    }
-
     updatePartnersPanel();
-
-    // If we have other partners, show the first one
-    if (swapPartners.length > 0 && !activePartner) {
-        setActivePartner(swapPartners[0].lineKey);
-    }
 }
 
 function updatePartnersPanel() {
@@ -6382,17 +6387,14 @@ function updatePartnersPanel() {
     var panel = document.getElementById('partnersPanel');
     var list = document.getElementById('partnersList');
     var totalEl = document.getElementById('totalBalance');
-
     if (swapPartners.length === 0) {
         panel.style.display = 'none';
         return;
     }
-
     panel.style.display = 'block';
 
-    // Calculate totals (from the recorded swaps, so they can never drift)
-    var totalGive = 0;
-    var totalReceive = 0;
+    // Your totals (from the recorded swaps, so they can never drift)
+    var totalGive = 0, totalReceive = 0;
     for (var i = 0; i < swapPartners.length; i++) {
         var cnt = partnerCounts(swapPartners[i]);
         swapPartners[i].give = cnt.give;
@@ -6402,29 +6404,41 @@ function updatePartnersPanel() {
     }
     var netBalance = totalReceive - totalGive;
     var balanceColor = netBalance > 0 ? '#27ae60' : netBalance < 0 ? '#e74c3c' : '#888';
+    totalEl.innerHTML = 'Your total: <span style="color:#27ae60;">+' + totalReceive + ' receive</span> / <span style="color:#e74c3c;">-' + totalGive + ' give</span> = <span style="color:' + balanceColor + ';">' + (netBalance >= 0 ? '+' : '') + netBalance + '</span>' +
+        (crossSwaps.length ? ' <span style="color:#93c5fd;">&middot; ' + crossSwaps.length + ' trade' + (crossSwaps.length === 1 ? '' : 's') + ' between partner lines</span>' : '');
 
-    totalEl.innerHTML = 'Total: <span style="color:#27ae60;">+' + totalReceive + ' receive</span> / <span style="color:#e74c3c;">-' + totalGive + ' give</span> = <span style="color:' + balanceColor + ';">' + (netBalance >= 0 ? '+' : '') + netBalance + '</span>';
-
-    // Build partner chips
+    var shown = shownPartners(), nShown = shown.length;
     var html = '';
-    swapPartners.forEach(function(p) {
+    swapPartners.forEach(function (p) {
         var isActive = activePartner && activePartner.lineKey === p.lineKey;
-        var bgColor = isActive ? '#9b59b6' : '#16213e';
-        var borderColor = isActive ? '#9b59b6' : '#444';
+        var isShown = shown.indexOf(p) !== -1;
+        var col = isShown ? SLOT_COLORS[shown.indexOf(p)] : '#555';
         var net = p.receive - p.give;
         var netColor = net > 0 ? '#27ae60' : net < 0 ? '#e74c3c' : '#888';
-
-        html += '<div style="display:flex; align-items:center; gap:6px; background:' + bgColor + '; border:1px solid ' + borderColor + '; border-radius:6px; padding:6px 10px; cursor:pointer;" onclick="setActivePartner(\\'' + p.lineKey + '\\')">';
+        var cc = crossCounts(p);
+        html += '<div class="pchip" data-key="' + p.lineKey + '" title="Click to select L' + p.displayNum + '" style="display:flex; align-items:center; gap:6px; background:' + (isActive ? '#2e1065' : '#16213e') + '; border:2px solid ' + (isActive ? '#fff' : col) + '; box-shadow:' + (isActive ? '0 0 0 2px ' + col : 'none') + '; border-radius:6px; padding:5px 9px; cursor:pointer;">';
+        html += '<span style="width:10px; height:10px; border-radius:50%; background:' + col + '; display:inline-block;"></span>';
         html += '<span style="font-weight:bold; color:#fff;">L' + p.displayNum + '</span>';
         html += '<span style="font-size:10px; color:#ccc;">' + p.displayLabel.split('-')[1].substring(0, 15) + '</span>';
-        html += '<span style="font-size:10px; color:' + netColor + '; border-left:1px solid #444; padding-left:6px;">';
-        html += '+' + p.receive + '/-' + p.give + ' (' + (net >= 0 ? '+' : '') + net + ')';
-        html += '</span>';
-        html += '<button onclick="event.stopPropagation(); removeSwapPartner(\\'' + p.lineKey + '\\');" style="background:#e74c3c; color:#fff; border:none; border-radius:3px; width:18px; height:18px; font-size:12px; cursor:pointer; line-height:1;">×</button>';
+        html += '<span title="Swaps with you" style="font-size:10px; color:' + netColor + '; border-left:1px solid #444; padding-left:6px;">you +' + p.receive + '/-' + p.give + ' (' + (net >= 0 ? '+' : '') + net + ')</span>';
+        if (cc.got || cc.gave) html += '<span title="Trades with your other partner lines" style="font-size:10px; color:#93c5fd; border-left:1px solid #444; padding-left:6px;">others +' + cc.got + '/-' + cc.gave + '</span>';
+        html += '<label data-act="show" title="Show this line as a row (up to 3 at once)" style="font-size:10px; color:#ddd; display:flex; align-items:center; gap:3px; cursor:pointer; border-left:1px solid #444; padding-left:6px;"><input type="checkbox" data-act="show"' + (p.show !== false ? ' checked' : '') + (p.show === false && nShown >= PARTNER_ROWS ? ' disabled' : '') + '>Show</label>';
+        html += '<button data-act="remove" title="Remove this partner" style="background:#e74c3c; color:#fff; border:none; border-radius:3px; width:18px; height:18px; font-size:12px; cursor:pointer; line-height:1;">&times;</button>';
         html += '</div>';
     });
-
     list.innerHTML = html;
+    if (!list.getAttribute('data-ready')) {
+        list.setAttribute('data-ready', '1');
+        list.addEventListener('click', function (e) {
+            var chip = e.target.closest ? e.target.closest('.pchip') : null;
+            if (!chip) return;
+            var k = chip.getAttribute('data-key');
+            var act = e.target.getAttribute('data-act');
+            if (act === 'remove') { e.stopPropagation(); removeSwapPartner(k); return; }
+            if (act === 'show') { if (e.target.tagName === 'INPUT') togglePartnerShow(k); return; }
+            setActivePartner(k);
+        });
+    }
 }
 
 function partnerCounts(p) {
@@ -6468,23 +6482,31 @@ function baseShift(text) {
     return String(text).replace(/^SW-/, '');
 }
 
-// Drag from the partner row onto YOUR row
+// Drag from a partner row onto YOUR row
 function receiveShiftFromPartner(compareCell, mainCell) {
-    if (!activePartner || !compareCell || !mainCell) return;
+    var p = partnerOfCell(compareCell) || activePartner;
+    if (!p || !compareCell || !mainCell) return;
+    activePartner = p;
     var pDate = compareCell.getAttribute('data-date');
     var mDate = mainCell.getAttribute('data-date');
-    var rec = activePartner.swaps[pDate];
-
+    var rec = p.swaps[pDate];
+    var x = crossFor(p.lineKey, pDate);
+    if (x) {
+        alert(x.role === 'to'
+            ? 'That shift came from ' + lineTag(x.other) + ' (a trade between partner lines). Drag it back to ' + lineTag(x.other) + ' first if you want to take it yourself.'
+            : niceDate(pDate) + ' on L' + p.displayNum + ' was traded to ' + lineTag(x.other) + '.');
+        return;
+    }
     if (rec && rec.dir === 'give') {
         // This is YOUR shift that you gave them - dragging it back undoes that swap
         if (rec.mainDate !== mDate) {
-            alert('That is the shift you gave L' + activePartner.displayNum + ' from ' + niceDate(rec.mainDate) + '. Drag it back to ' + niceDate(rec.mainDate) + ' to undo the swap.');
+            alert('That is the shift you gave L' + p.displayNum + ' from ' + niceDate(rec.mainDate) + '. Drag it back to ' + niceDate(rec.mainDate) + ' to undo the swap.');
             return;
         }
         saveToUndo();
         mainCell.textContent = rec.mainBefore;
         updateCellColor(mainCell);
-        delete activePartner.swaps[pDate];
+        delete p.swaps[pDate];
         refreshPartnerViews();
         return;
     }
@@ -6493,8 +6515,8 @@ function receiveShiftFromPartner(compareCell, mainCell) {
         return;
     }
     var shift = compareCell.getAttribute('data-value');
-    if (activePartner.edits && activePartner.edits[pDate] !== undefined) {
-        alert('You changed L' + activePartner.displayNum + ' on ' + niceDate(pDate) + ' to ' + activePartner.edits[pDate] + '. Put their day back (or use UNDO) before swapping it.');
+    if (p.edits && p.edits[pDate] !== undefined) {
+        alert('You changed L' + p.displayNum + ' on ' + niceDate(pDate) + ' to ' + p.edits[pDate] + '. Put their day back (or use UNDO) before swapping it.');
         return;
     }
     if (!shift || shift === '--') return;
@@ -6506,32 +6528,32 @@ function receiveShiftFromPartner(compareCell, mainCell) {
     var current = mainCell.textContent.trim();
     if (pDate !== mDate && !confirm('Their shift is on ' + niceDate(pDate) + ' but you dropped it on ' + niceDate(mDate) + '. Swaps are usually the same day. Do it anyway?')) return;
     if (OFF_LIKE.indexOf(current.toUpperCase()) === -1 && !confirm('You already work ' + current + ' on ' + niceDate(mDate) + '. Replace it with SW-' + shift + '?')) return;
-
     saveToUndo();
-    activePartner.swaps[pDate] = { dir: 'receive', mainDate: mDate, mainBefore: current, shift: shift };
+    p.swaps[pDate] = { dir: 'receive', mainDate: mDate, mainBefore: current, shift: shift };
     mainCell.textContent = 'SW-' + shift;
     updateCellColor(mainCell);
     refreshPartnerViews();
 }
 
-// Drag YOUR shift onto the partner row (or Give Shift Mode click)
+// Drag YOUR shift onto a partner row (or Give Shift Mode click)
 function giveShiftToPartner(mainCell, compareCell) {
-    if (!activePartner || !mainCell || !compareCell) return;
+    var p = partnerOfCell(compareCell) || activePartner;
+    if (!p || !mainCell || !compareCell) return;
+    activePartner = p;
     var pDate = compareCell.getAttribute('data-date');
     var mDate = mainCell.getAttribute('data-date');
     var current = mainCell.textContent.trim();
     var mine = findSwapForMainDate(mDate);
-
     if (mine && mine.rec.dir === 'receive') {
         // A shift you took from a partner - dragging it back to them undoes that swap
-        if (mine.partner === activePartner && mine.partnerDate === pDate) {
+        if (mine.partner === p && mine.partnerDate === pDate) {
             saveToUndo();
             mainCell.textContent = mine.rec.mainBefore;
             updateCellColor(mainCell);
-            delete activePartner.swaps[pDate];
+            delete p.swaps[pDate];
             refreshPartnerViews();
         } else {
-            alert('That shift came from L' + mine.partner.displayNum + ' on ' + niceDate(mine.partnerDate) + '. To undo it, show L' + mine.partner.displayNum + ' and drag it back to ' + niceDate(mine.partnerDate) + '.');
+            alert('That shift came from L' + mine.partner.displayNum + ' on ' + niceDate(mine.partnerDate) + '. To undo it, drag it back to the L' + mine.partner.displayNum + ' row on ' + niceDate(mine.partnerDate) + '.');
         }
         return;
     }
@@ -6540,28 +6562,32 @@ function giveShiftToPartner(mainCell, compareCell) {
         return;
     }
     if (!current || current === '--' || current === 'SW-OFF') return;
-    if (activePartner.swaps[pDate]) {
-        alert(niceDate(pDate) + ' already has a swap with L' + activePartner.displayNum + '. Undo that one first.');
+    if (p.swaps[pDate]) {
+        alert(niceDate(pDate) + ' already has a swap with L' + p.displayNum + '. Undo that one first.');
         return;
     }
-    if (activePartner.edits && activePartner.edits[pDate] !== undefined) {
-        alert('You changed L' + activePartner.displayNum + ' on ' + niceDate(pDate) + ' to ' + activePartner.edits[pDate] + '. Put their day back (or use UNDO) before swapping onto it.');
+    var x = crossFor(p.lineKey, pDate);
+    if (x) {
+        alert(niceDate(pDate) + ' on L' + p.displayNum + ' is already part of a trade with ' + lineTag(x.other) + '. Undo that first.');
+        return;
+    }
+    if (p.edits && p.edits[pDate] !== undefined) {
+        alert('You changed L' + p.displayNum + ' on ' + niceDate(pDate) + ' to ' + p.edits[pDate] + '. Put their day back (or use UNDO) before swapping onto it.');
         return;
     }
     if (pDate !== mDate && !confirm('You are giving your ' + niceDate(mDate) + ' shift onto their ' + niceDate(pDate) + '. Swaps are usually the same day. Do it anyway?')) return;
     var theirs = compareCell.getAttribute('data-value') || '--';
-    if (theirs !== '--' && !confirm('L' + activePartner.displayNum + ' already works ' + theirs + ' on ' + niceDate(pDate) + '. Give them your shift anyway?')) return;
-
+    if (theirs !== '--' && !confirm('L' + p.displayNum + ' already works ' + theirs + ' on ' + niceDate(pDate) + '. Give them your shift anyway?')) return;
     saveToUndo();
-    activePartner.swaps[pDate] = { dir: 'give', mainDate: mDate, mainBefore: current, shift: baseShift(current) };
+    p.swaps[pDate] = { dir: 'give', mainDate: mDate, mainBefore: current, shift: baseShift(current) };
     mainCell.textContent = 'SW-OFF';
     updateCellColor(mainCell);
     refreshPartnerViews();
 }
 
-// Redraw the partner row and balance from the recorded swaps
+// Redraw the partner rows and balances from the recorded swaps
 function refreshPartnerViews() {
-    if (activePartner) displayComparisonLine(activePartner.displayLabel, activePartner.data);
+    renderPartnerRows();
     updatePartnersPanel();
 }
 
@@ -6571,9 +6597,10 @@ function trackSwap(direction) {
 }
 
 function clearAllPartners() {
-    var any = swapPartners.some(function (p) { return Object.keys(p.swaps || {}).length || Object.keys(p.edits || {}).length; });
-    if (any && !confirm('Clear all partners? Your swaps stay on your schedule, but they will no longer be tracked or counted, and any changes you made on partner lines are dropped.')) return;
+    var any = crossSwaps.length || swapPartners.some(function (p) { return Object.keys(p.swaps || {}).length || Object.keys(p.edits || {}).length; });
+    if (any && !confirm('Clear all partners? Your swaps stay on your schedule, but they will no longer be tracked or counted, and any changes or trades you made on partner lines are dropped.')) return;
     swapPartners = [];
+    crossSwaps = [];
     activePartner = null;
     comparisonLineData = null;
     updatePartnersPanel();
@@ -6610,6 +6637,11 @@ function partnerDayLocked(dateStr, quiet) {
         if (!quiet) alert(niceDate(dateStr) + ' on L' + activePartner.displayNum + ' is part of a swap with you. Undo the swap first (drag it back, or use UNDO).');
         return true;
     }
+    var x = activePartner ? crossFor(activePartner.lineKey, dateStr) : null;
+    if (x) {
+        if (!quiet) alert(niceDate(dateStr) + ' on L' + activePartner.displayNum + ' is part of a trade with ' + lineTag(x.other) + '. Undo the trade first (drag it back, or use UNDO).');
+        return true;
+    }
     return false;
 }
 
@@ -6621,6 +6653,8 @@ function setPartnerDay(dateStr, text) {
 
 // Put a code on one partner day (one UNDO step)
 function editPartnerCell(cell, value, type) {
+    var cp = partnerOfCell(cell);
+    if (cp) activePartner = cp;
     if (!activePartner || !cell) return;
     var d = cell.getAttribute('data-date');
     if (partnerDayLocked(d)) return;
@@ -6656,12 +6690,16 @@ function editPartnerCell(cell, value, type) {
     document.addEventListener('mousedown', function (e) {
         if (!quickApplyValue) { lastPartnerQuick = null; return; }
         var c = cmp(e);
-        if (!c || !activePartner) return;
+        if (!c) return;
+        var cpp = partnerOfCell(c);
+        if (cpp) activePartner = cpp;
+        if (!activePartner) return;
         e.preventDefault();
         e.stopPropagation();
         if (e.shiftKey && lastPartnerQuick && lastPartnerQuick !== c && document.body.contains(lastPartnerQuick) &&
             (quickApplyType === 'timeoff' || !quickApplyType)) {
-            var cells = Array.prototype.slice.call(document.querySelectorAll('.compare-row.visible .compare-cell[data-date]'));
+            var slotNow = c.closest('.compare-row').getAttribute('data-slot');
+            var cells = Array.prototype.slice.call(document.querySelectorAll('.compare-row.visible[data-slot="' + slotNow + '"] .compare-cell[data-date]'));
             var a = cells.indexOf(lastPartnerQuick), b = cells.indexOf(c);
             if (a > -1 && b > -1) {
                 if (a > b) { var t = a; a = b; b = t; }
@@ -6673,7 +6711,7 @@ function editPartnerCell(cell, value, type) {
                     setPartnerDay(d, quickApplyValue);
                 }
                 refreshPartnerViews();
-                if (skipped) alert(skipped + ' partner day(s) that are part of a swap were left alone.');
+                if (skipped) alert(skipped + ' partner day(s) that are part of a swap or trade were left alone.');
                 lastPartnerQuick = c;
                 return;
             }
@@ -6695,136 +6733,200 @@ window.addEventListener('DOMContentLoaded', function() {
     loadAllLinesForDropdown();
 });
 
-function displayComparisonLine(lineNum, data) {
-    // Show all comparison rows
-    var compareRows = document.querySelectorAll('.compare-row');
-    for (var i = 0; i < compareRows.length; i++) {
-        compareRows[i].classList.add('visible');
+// ---------- Partner rows: up to 3 partner lines show at once, each in its own beige row ----------
+var PARTNER_ROWS = 3;
+var SLOT_COLORS = ['#ff8c00', '#0d9488', '#7c3aed'];
+function partnerByKey(k) { for (var i = 0; i < swapPartners.length; i++) if (swapPartners[i].lineKey === k) return swapPartners[i]; return null; }
+function shownPartners() { return swapPartners.filter(function (p) { return p.show !== false; }).slice(0, PARTNER_ROWS); }
+function partnerOfCell(cell) {
+    var tr = cell && cell.closest ? cell.closest('.compare-row') : null;
+    return tr ? partnerByKey(tr.getAttribute('data-line')) : null;
+}
+function slotColorOf(p) { var s = shownPartners().indexOf(p); return s >= 0 ? SLOT_COLORS[s] : '#555'; }
+// A trade between two partner lines on this line and day (if any)
+function crossFor(lineKey, d) {
+    for (var i = 0; i < crossSwaps.length; i++) {
+        var x = crossSwaps[i];
+        if (x.date !== d) continue;
+        if (x.from === lineKey) return { x: x, role: 'from', other: x.to, idx: i };
+        if (x.to === lineKey) return { x: x, role: 'to', other: x.from, idx: i };
+    }
+    return null;
+}
+function crossCounts(p) {
+    var c = { got: 0, gave: 0 };
+    crossSwaps.forEach(function (x) { if (x.to === p.lineKey) c.got++; if (x.from === p.lineKey) c.gave++; });
+    return c;
+}
+function lineTag(k) { var p = partnerByKey(k); return p ? 'L' + p.displayNum : (k === CURRENT_LINE ? 'your line' : 'L' + k); }
 
-        // Update the label
-        var labels = compareRows[i].querySelectorAll('.month-label');
-        for (var j = 0; j < labels.length; j++) {
-            labels[j].textContent = 'L' + lineNum;
+function renderPartnerRows() {
+    var shown = shownPartners();
+    for (var s = 0; s < PARTNER_ROWS; s++) {
+        var p = shown[s] || null;
+        var rows = document.querySelectorAll('.compare-row[data-slot="' + s + '"]');
+        for (var r = 0; r < rows.length; r++) {
+            var tr = rows[r];
+            var labels = tr.querySelectorAll('.month-label');
+            if (!p) {
+                tr.classList.remove('visible', 'active-row');
+                tr.removeAttribute('data-line');
+                for (var j = 0; j < labels.length; j++) labels[j].textContent = 'CMP';
+                continue;
+            }
+            tr.classList.add('visible');
+            tr.setAttribute('data-line', p.lineKey);
+            tr.classList.toggle('active-row', p === activePartner);
+            for (var j2 = 0; j2 < labels.length; j2++) { labels[j2].textContent = 'L' + p.displayNum; labels[j2].title = 'Line ' + p.displayLabel + ' (click to select)'; }
+            var cells = tr.querySelectorAll('.compare-cell');
+            for (var c = 0; c < cells.length; c++) paintPartnerCell(cells[c], p);
         }
     }
-
-    // Fill in the shift data - days array is a 12-day rotation pattern
-    var compareCells = document.querySelectorAll('.compare-cell');
-    var bidYearStart = new Date(CURRENT_BID_YEAR, 3, 1);  // April 1
-    var patternLength = data.days.length;  // Should be 12
-
-    for (var c = 0; c < compareCells.length; c++) {
-        var cell = compareCells[c];
-        var dateStr = cell.getAttribute('data-date');
-
-        // Convert date string to day index (days since April 1)
-        var parts = dateStr.split('-');
-        var cellDate = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
-        var dayIndex = Math.floor((cellDate - bidYearStart) / (1000 * 60 * 60 * 24));
-
-        // Use modulo to cycle through the 12-day rotation pattern
-        var patternIndex = dayIndex % patternLength;
-        if (patternIndex < 0) patternIndex += patternLength;  // Handle negative
-
-        // Partner's real shift that day (May changes and seasonal desks included)
-        var shift = lineCodeOn((data && data.lineKey) || (activePartner ? activePartner.lineKey : ''), dateStr);
-
-        // Recorded swaps with this partner change what their row shows
-        var rec = activePartner && activePartner.swaps ? activePartner.swaps[dateStr] : null;
-        cell.style.background = '';
-        cell.style.color = '';
-        cell.classList.remove('cmp-gave', 'cmp-got');
-        if (rec && rec.dir === 'receive') {
-            cell.textContent = 'SW-OFF';          // they gave this shift to you
-            cell.classList.add('cmp-gave');
-        } else if (rec && rec.dir === 'give') {
-            cell.textContent = 'SW-' + rec.shift; // you gave them your shift
-            cell.classList.add('cmp-got');
-        } else if (activePartner && activePartner.edits && activePartner.edits[dateStr] !== undefined) {
-            cell.textContent = activePartner.edits[dateStr];   // your planned change on their line
-        } else {
-            cell.textContent = shift;
-        }
-        cell.setAttribute('data-value', shift);
-        cell.setAttribute('draggable', 'true');
-        var hasEdit = !rec && activePartner && activePartner.edits && activePartner.edits[dateStr] !== undefined;
-        cell.classList.toggle('cmp-edit', !!hasEdit);
-        cell.title = hasEdit ? 'Changed: their line has ' + shift + ' here' : '';
-
-        if (shift === '--' && !rec && !hasEdit) {
-            cell.classList.add('off-day');
-        } else {
-            cell.classList.remove('off-day');
-        }
-    }
-
-    // Make comparison cells draggable as swaps
     setupComparisonDrag();
 }
 
+function paintPartnerCell(cell, p) {
+    var d = cell.getAttribute('data-date');
+    var base = lineCodeOn(p.lineKey, d);
+    var rec = p.swaps ? p.swaps[d] : null;
+    var x = crossFor(p.lineKey, d);
+    var edited = !rec && !x && p.edits && p.edits[d] !== undefined;
+    cell.textContent = partnerDayText(p, d);
+    cell.setAttribute('data-value', base);
+    cell.setAttribute('draggable', 'true');
+    cell.style.background = '';
+    cell.style.color = '';
+    cell.classList.toggle('cmp-gave', !!((rec && rec.dir === 'receive') || (x && x.role === 'from')));
+    cell.classList.toggle('cmp-got', !!((rec && rec.dir === 'give') || (x && x.role === 'to')));
+    cell.classList.toggle('cmp-edit', !!edited);
+    cell.classList.toggle('off-day', base === '--' && !rec && !x && !edited);
+    cell.title = x ? (x.role === 'from' ? 'Gave this shift to ' + lineTag(x.other) : 'Took this shift from ' + lineTag(x.other)) + ' (drag it back to undo)'
+        : rec ? (rec.dir === 'receive' ? 'You took this shift' : 'You gave them your shift')
+        : edited ? 'Changed: their line has ' + base + ' here' : '';
+}
+
+// Kept for older callers
+function displayComparisonLine() { renderPartnerRows(); }
+
 var comparisonEventsReady = false;
 function setupComparisonDrag() {
-    var compareCells = document.querySelectorAll('.compare-cell');
+    var compareCells = document.querySelectorAll('.compare-row.visible .compare-cell');
     for (var i = 0; i < compareCells.length; i++) compareCells[i].classList.add('swap-target');
     if (comparisonEventsReady) return;
     comparisonEventsReady = true;
 
-    function cmpCell(e) { return e.target && e.target.closest ? e.target.closest('.compare-cell') : null; }
+    function cmpCell(e) { return e.target && e.target.closest ? e.target.closest('.compare-row.visible .compare-cell') : null; }
+    function rowOf(c) { return c && c.closest ? c.closest('.compare-row') : null; }
+
+    // Click a partner's name tag to select that line
+    document.addEventListener('click', function (e) {
+        var lab = e.target && e.target.closest ? e.target.closest('.compare-row.visible .month-label') : null;
+        if (!lab) return;
+        var pl = partnerByKey(rowOf(lab).getAttribute('data-line'));
+        if (pl && pl !== activePartner) setActivePartner(pl.lineKey);
+    });
 
     // Give Shift Mode: click their day to give the selected shift
-    document.addEventListener('click', function(e) {
+    document.addEventListener('click', function (e) {
         var c = cmpCell(e);
         if (c && selectedMainCell) {
             e.preventDefault();
             e.stopPropagation();
+            var p = partnerOfCell(c);
+            if (p) activePartner = p;
             swapToComparisonCell(c);
         }
     }, true);
 
-    // Drag FROM the partner row
-    document.addEventListener('dragstart', function(e) {
+    // Drag FROM a partner row (to your line, or to another partner row)
+    document.addEventListener('dragstart', function (e) {
         var c = cmpCell(e);
-        if (!c || !activePartner) return;
-        var rec = activePartner.swaps[c.getAttribute('data-date')];
+        if (!c) return;
+        var p = partnerOfCell(c);
+        if (!p) { e.preventDefault(); return; }
+        var d = c.getAttribute('data-date');
+        var rec = p.swaps[d], x = crossFor(p.lineKey, d);
+        var edited = p.edits && p.edits[d] !== undefined;
         var shift = c.getAttribute('data-value');
-        var edited = activePartner.edits && activePartner.edits[c.getAttribute('data-date')] !== undefined;
-        if ((rec && rec.dir === 'give') || (!rec && !edited && shift && shift !== '--')) {
-            draggedValue = rec ? rec.shift : shift;
-            draggedType = 'swap';
-            draggedSourceCell = c;
-            e.dataTransfer.effectAllowed = 'copy';
-        } else {
-            e.preventDefault();
-        }
+        var ok = (rec && rec.dir === 'give') || (x && x.role === 'to') ||
+            (!rec && !x && !edited && shift && OFF_LIKE.indexOf(String(shift).toUpperCase()) === -1);
+        if (!ok) { e.preventDefault(); return; }
+        activePartner = p;
+        draggedValue = rec ? rec.shift : x ? x.x.shift : shift;
+        draggedType = 'swap';
+        draggedSourceCell = c;
+        e.dataTransfer.effectAllowed = 'copy';
     });
 
-    document.addEventListener('dragend', function(e) {
+    document.addEventListener('dragend', function (e) {
         if (cmpCell(e)) clearDragState();
     });
 
-    // Drop ON the partner row (give a shift, or give back one you took)
-    document.addEventListener('dragover', function(e) {
+    // Drop ON a partner row: your shift, or a shift from another partner row
+    document.addEventListener('dragover', function (e) {
         var c = cmpCell(e);
-        if (c && draggedType === 'mainshift') {
+        if (!c) return;
+        if (draggedType === 'mainshift' || (draggedType === 'swap' && draggedSourceCell && rowOf(draggedSourceCell) !== rowOf(c))) {
             e.preventDefault();
             c.classList.add('drag-over');
         }
     });
-    document.addEventListener('dragleave', function(e) {
+    document.addEventListener('dragleave', function (e) {
         var c = cmpCell(e);
         if (c) c.classList.remove('drag-over');
     });
-    document.addEventListener('drop', function(e) {
+    document.addEventListener('drop', function (e) {
         var c = cmpCell(e);
         if (!c) return;
+        if (draggedType !== 'mainshift' && draggedType !== 'swap') return;   // palette drops are handled elsewhere
         e.preventDefault();
         c.classList.remove('drag-over');
-        if (draggedType === 'mainshift' && draggedSourceCell) {
-            var src = draggedSourceCell;
-            clearDragState();
-            giveShiftToPartner(src, c);
-        }
+        var src = draggedSourceCell, t = draggedType;
+        clearDragState();
+        if (!src) return;
+        if (t === 'mainshift') { giveShiftToPartner(src, c); return; }
+        if (rowOf(src) !== rowOf(c)) tradeBetweenPartners(src, c);
     });
+}
+
+// Drag a shift from one partner row to another (straight up or down, same day)
+function tradeBetweenPartners(srcCell, dstCell) {
+    var A = partnerOfCell(srcCell), B = partnerOfCell(dstCell);
+    if (!A || !B || A === B) return;
+    var d = srcCell.getAttribute('data-date'), d2 = dstCell.getAttribute('data-date');
+    var xa = crossFor(A.lineKey, d);
+    // dragging a traded shift back to the line it came from undoes the trade
+    if (xa && xa.role === 'to') {
+        if (xa.other === B.lineKey && d2 === d) {
+            saveToUndo();
+            crossSwaps.splice(xa.idx, 1);
+            activePartner = B;
+            refreshPartnerViews();
+            return;
+        }
+        alert('That shift came from ' + lineTag(xa.other) + ' on ' + niceDate(d) + '. To undo it, drag it back to ' + lineTag(xa.other) + ' on ' + niceDate(d) + '.');
+        return;
+    }
+    if (A.swaps[d]) {
+        alert(A.swaps[d].dir === 'give'
+            ? 'That is YOUR shift on L' + A.displayNum + ' (you gave it to them). Drag it back to your line to undo that swap.'
+            : niceDate(d) + ' on L' + A.displayNum + ' is part of a swap with you. Undo that first.');
+        return;
+    }
+    if (d2 !== d) { alert('Trades between partner lines go straight up or down. Drop it on the same day (' + niceDate(d) + ') on L' + B.displayNum + '.'); return; }
+    if (xa) { alert(niceDate(d) + ' on L' + A.displayNum + ' is already part of a trade with ' + lineTag(xa.other) + '. Undo that first.'); return; }
+    if (A.edits && A.edits[d] !== undefined) { alert('You changed L' + A.displayNum + ' on ' + niceDate(d) + ' to ' + A.edits[d] + '. Put their day back (or use UNDO) first.'); return; }
+    var shift = lineCodeOn(A.lineKey, d);
+    if (!shift || OFF_LIKE.indexOf(String(shift).toUpperCase()) !== -1) return;
+    var xb = crossFor(B.lineKey, d);
+    if (B.swaps[d] || xb) { alert(niceDate(d) + ' on L' + B.displayNum + ' is already part of a ' + (xb ? 'trade with ' + lineTag(xb.other) : 'swap with you') + '. Undo that first.'); return; }
+    if (B.edits && B.edits[d] !== undefined) { alert('You changed L' + B.displayNum + ' on ' + niceDate(d) + ' to ' + B.edits[d] + '. Put their day back (or use UNDO) first.'); return; }
+    var theirs = lineCodeOn(B.lineKey, d);
+    if (OFF_LIKE.indexOf(String(theirs).toUpperCase()) === -1 && !confirm('L' + B.displayNum + ' already works ' + theirs + ' on ' + niceDate(d) + '. Give them the L' + A.displayNum + ' shift anyway?')) return;
+    saveToUndo();
+    crossSwaps.push({ from: A.lineKey, to: B.lineKey, date: d, shift: shift });
+    activePartner = B;
+    refreshPartnerViews();
 }
 
 function clearComparisonLine() {
@@ -6833,19 +6935,13 @@ function clearComparisonLine() {
     document.getElementById('compareLineSelect').value = '';
     document.getElementById('partnerDropdownText').textContent = '-- Select a line --';
     document.getElementById('comparePreview').style.display = 'none';
-
-    // Hide all comparison rows
     var compareRows = document.querySelectorAll('.compare-row');
     for (var i = 0; i < compareRows.length; i++) {
-        compareRows[i].classList.remove('visible');
-        // Reset labels
+        compareRows[i].classList.remove('visible', 'active-row');
+        compareRows[i].removeAttribute('data-line');
         var labels = compareRows[i].querySelectorAll('.month-label');
-        for (var j = 0; j < labels.length; j++) {
-            labels[j].textContent = 'CMP';
-        }
+        for (var j = 0; j < labels.length; j++) labels[j].textContent = 'CMP';
     }
-
-    // Reset cells
     var compareCells = document.querySelectorAll('.compare-cell');
     for (var c = 0; c < compareCells.length; c++) {
         compareCells[c].textContent = '--';
@@ -7073,7 +7169,8 @@ function buildPlan() {
         savedAt: new Date().toISOString(),
         days: days,
         marks: marks,
-        partners: swapPartners.map(function (p) { return { lineKey: p.lineKey, swaps: JSON.parse(JSON.stringify(p.swaps || {})), edits: JSON.parse(JSON.stringify(p.edits || {})) }; }),
+        partners: swapPartners.map(function (p) { return { lineKey: p.lineKey, swaps: JSON.parse(JSON.stringify(p.swaps || {})), edits: JSON.parse(JSON.stringify(p.edits || {})), show: p.show !== false }; }),
+        crossSwaps: JSON.parse(JSON.stringify(crossSwaps)),
         activePartner: activePartner ? activePartner.lineKey : null
     };
 }
@@ -7253,6 +7350,8 @@ function partnerDayText(p, d) {
     var rec = p.swaps ? p.swaps[d] : null;
     if (rec && rec.dir === 'receive') return 'SW-OFF';
     if (rec && rec.dir === 'give') return 'SW-' + rec.shift;
+    var x = typeof crossFor === 'function' ? crossFor(p.lineKey, d) : null;
+    if (x) return x.role === 'from' ? 'SW-OFF' : 'SW-' + x.x.shift;
     if (p.edits && p.edits[d] !== undefined) return p.edits[d];
     return lineCodeOn(p.lineKey, d);
 }
@@ -7298,7 +7397,12 @@ function excelDataPartner(p) {
     var c = partnerCounts(p);
     return {
         lineLabel: 'Line ' + p.displayLabel, fileLine: p.lineKey, holName: holName, list: list, hasMyLife: false,
-        swapRows: [{ label: 'L' + CURRENT_LINE, received: c.give, gave: c.receive }],   // their side of the swaps
+        swapRows: [{ label: 'L' + CURRENT_LINE, received: c.give, gave: c.receive }].concat(   // their side of the swaps
+            swapPartners.filter(function (q) { return q !== p; }).map(function (q) {
+                var got = 0, gave = 0;
+                crossSwaps.forEach(function (x) { if (x.to === p.lineKey && x.from === q.lineKey) got++; if (x.from === p.lineKey && x.to === q.lineKey) gave++; });
+                return { label: 'L' + q.displayLabel, received: got, gave: gave };
+            }).filter(function (r) { return r.received || r.gave; })),
         note: 'Planned by Line ' + CURRENT_LINE + ' in Your Edit for swapping with L' + p.displayNum + '. It does not change anyone\\'s real bid.'
     };
 }
@@ -7527,12 +7631,27 @@ function cleanSwaps(sw) {
     return out;
 }
 
+// Trades between partner lines from a plan file: both lines must be partners, and a day can only be used once
+function cleanCross(list) {
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    list.forEach(function (x) {
+        if (!x || typeof x.date !== 'string' || x.from === x.to) return;
+        var A = partnerByKey(x.from), B = partnerByKey(x.to);
+        if (!A || !B) return;
+        if (A.swaps[x.date] || B.swaps[x.date] || (A.edits && A.edits[x.date] !== undefined) || (B.edits && B.edits[x.date] !== undefined)) return;
+        if (out.some(function (y) { return y.date === x.date && (y.from === x.from || y.to === x.from || y.from === x.to || y.to === x.to); })) return;
+        out.push({ from: x.from, to: x.to, date: x.date, shift: String(x.shift || '').slice(0, 20) });
+    });
+    return out;
+}
+
 function partnerFromKey(lineKey, swaps, edits) {
     var info = allLinesData[lineKey];
     if (!info) return null;
     var sw = cleanSwaps(swaps), ed = cleanEdits(edits);
     for (var d in sw) delete ed[d];   // a swapped day can't also be edited
-    return { lineKey: lineKey, displayLabel: info.displayNum + '-' + info.lineDesc, displayNum: info.displayNum, data: { days: info.days, lineKey: lineKey }, swaps: sw, edits: ed };
+    return { lineKey: lineKey, displayLabel: info.displayNum + '-' + info.lineDesc, displayNum: info.displayNum, data: { days: info.days, lineKey: lineKey }, swaps: sw, edits: ed, show: true };
 }
 
 function applyPlan(plan) {
@@ -7561,14 +7680,18 @@ function applyPlan(plan) {
     var skipped = Object.keys(plan.days).filter(function (k) { return !seen[k]; }).length;
 
     swapPartners = [];
+    crossSwaps = [];
     activePartner = null;
     comparisonLineData = null;
     clearComparisonLine();
     var missing = 0, nSwaps = 0, nPEdits = 0;
     (plan.partners || []).forEach(function (pp) {
         var p = partnerFromKey(pp.lineKey, pp.swaps, pp.edits);
-        if (p) { swapPartners.push(p); nSwaps += Object.keys(p.swaps).length; nPEdits += Object.keys(p.edits).length; } else { missing++; }
+        if (p) { p.show = pp.show !== false; swapPartners.push(p); nSwaps += Object.keys(p.swaps).length; nPEdits += Object.keys(p.edits).length; } else { missing++; }
     });
+    var nShow = 0;
+    swapPartners.forEach(function (p) { if (p.show !== false) { nShow++; if (nShow > PARTNER_ROWS) p.show = false; } });
+    crossSwaps = cleanCross(plan.crossSwaps);
     var act = null;
     for (var k = 0; k < swapPartners.length; k++) if (swapPartners[k].lineKey === plan.activePartner) act = swapPartners[k].lineKey;
     if (!act && swapPartners.length) act = swapPartners[0].lineKey;
@@ -7576,7 +7699,7 @@ function applyPlan(plan) {
 
     var when = plan.savedAt ? new Date(plan.savedAt).toLocaleString() : 'unknown time';
     var n = Object.keys(plan.days).length - skipped;
-    showPlanToast('Loaded plan saved ' + when + ': ' + n + ' changed ' + (n === 1 ? 'day' : 'days') + ', ' + swapPartners.length + ' ' + (swapPartners.length === 1 ? 'partner' : 'partners') + ', ' + nSwaps + ' ' + (nSwaps === 1 ? 'swap' : 'swaps') + (nMarks ? ', ' + nMarks + ' My Life ' + (nMarks === 1 ? 'day' : 'days') : '') + (nPEdits ? ', ' + nPEdits + ' partner ' + (nPEdits === 1 ? 'change' : 'changes') : '') + '. UNDO takes it back.' + (skipped || missing ? ' (' + (skipped + missing) + ' item(s) did not match this year and were skipped.)' : ''));
+    showPlanToast('Loaded plan saved ' + when + ': ' + n + ' changed ' + (n === 1 ? 'day' : 'days') + ', ' + swapPartners.length + ' ' + (swapPartners.length === 1 ? 'partner' : 'partners') + ', ' + nSwaps + ' ' + (nSwaps === 1 ? 'swap' : 'swaps') + (nMarks ? ', ' + nMarks + ' My Life ' + (nMarks === 1 ? 'day' : 'days') : '') + (nPEdits ? ', ' + nPEdits + ' partner ' + (nPEdits === 1 ? 'change' : 'changes') : '') + (crossSwaps.length ? ', ' + crossSwaps.length + ' trade' + (crossSwaps.length === 1 ? '' : 's') + ' between partner lines' : '') + '. UNDO takes it back.' + (skipped || missing ? ' (' + (skipped + missing) + ' item(s) did not match this year and were skipped.)' : ''));
 }
 
 // Ctrl+S saves the plan file (instead of the browser's Save Page)
@@ -7721,6 +7844,7 @@ function scheduleIsClean() {
         if (orig[i] && all[i].textContent.trim() !== String(orig[i].text).trim()) return false;
     }
     for (var p = 0; p < swapPartners.length; p++) if (Object.keys(swapPartners[p].swaps || {}).length || Object.keys(swapPartners[p].edits || {}).length) return false;
+    if (crossSwaps.length) return false;
     return true;
 }
 
@@ -7807,14 +7931,17 @@ function updateAutoSwapButton() {
     if (!btn) return;
     if (!activePartner) { btn.disabled = true; btn.title = 'Add a swap partner first'; if (copyBtn) copyBtn.disabled = true; return; }
     var opts = autoSwapOptions(CURRENT_LINE, activePartner.lineKey);
-    btn.disabled = !opts.length;
-    btn.title = opts.length ? 'Set up a 5 On/7 Off or 2-Day Pickup swap with L' + activePartner.displayNum + ' for you'
+    var anyOpts = swapPartners.some(function (q) { return autoSwapOptions(CURRENT_LINE, q.lineKey).length > 0; });
+    btn.disabled = !anyOpts;
+    btn.title = swapPartners.length > 1 && anyOpts ? 'Set up a 5 On/7 Off or 2-Day Pickup swap with one of your partner lines (you pick which)'
+        : opts.length ? 'Set up a 5 On/7 Off or 2-Day Pickup swap with L' + activePartner.displayNum + ' for you'
         : (allLinesData[CURRENT_LINE].lineDesc !== allLinesData[activePartner.lineKey].lineDesc
             ? 'Auto-Swap only works within the same group (SSOM with SSOM, SOM with SOM)'
             : 'L' + activePartner.displayNum + ' is not a 5 On/7 Off or 2-Day Pickup match with your line');
-    btn.style.opacity = opts.length ? '1' : '0.45';
+    btn.style.opacity = anyOpts ? '1' : '0.45';
     if (copyBtn) {
-        var has = Object.keys(activePartner.swaps || {}).length > 0;
+        var has = Object.keys(activePartner.swaps || {}).length > 0 || Object.keys(activePartner.edits || {}).length > 0 ||
+            crossSwaps.some(function (x) { return x.from === activePartner.lineKey || x.to === activePartner.lineKey; });
         copyBtn.disabled = !has;
         copyBtn.style.opacity = has ? '1' : '0.45';
         copyBtn.title = has ? "Save a plan file for L" + activePartner.displayNum + " with the same swaps from their side" : 'Make swaps with this partner first';
@@ -7831,8 +7958,40 @@ function asPatternStrip(days, hl, color) {
     return h + '</div>';
 }
 
-function openAutoSwap(preferType) {
+// With more than one partner, ask which line to Auto-Swap with
+function pickAutoSwapPartner(preferType) {
+    var old = document.getElementById('asPickOverlay');
+    if (old) old.remove();
+    var ov = document.createElement('div');
+    ov.id = 'asPickOverlay';
+    ov.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:10000; display:flex; align-items:center; justify-content:center;';
+    var rows = '';
+    swapPartners.forEach(function (p) {
+        var opts = autoSwapOptions(CURRENT_LINE, p.lineKey);
+        var kinds = [];
+        opts.forEach(function (o) { var k = o.type === '2d' ? '2-Day Pickup' : '5 On / 7 Off'; if (kinds.indexOf(k) === -1) kinds.push(k); });
+        rows += '<button data-pick="' + p.lineKey + '"' + (opts.length ? '' : ' disabled') + ' style="display:flex; justify-content:space-between; gap:14px; width:100%; padding:10px 12px; margin:5px 0; border-radius:6px; border:2px solid ' + slotColorOf(p) + '; background:' + (opts.length ? '#16213e' : '#2a2a3a') + '; color:' + (opts.length ? '#fff' : '#777') + '; cursor:' + (opts.length ? 'pointer' : 'default') + '; font-size:14px;">' +
+            '<b>L' + p.displayLabel + '</b><span style="font-size:12px;">' + (opts.length ? kinds.join(' &middot; ') : 'not a 5/7 or 2-Day match') + '</span></button>';
+    });
+    ov.innerHTML = '<div style="background:#1a1a2e; color:#eee; border:2px solid #9b59b6; border-radius:10px; padding:16px 20px; min-width:340px; max-width:460px; font-family:Arial,sans-serif;">' +
+        '<h3 style="margin:0 0 6px; color:#c084fc;">&#9889; Auto-Swap with which line?</h3>' +
+        '<div style="font-size:12px; color:#aaa; margin-bottom:8px;">You have more than one partner. Pick the line to set up a 5 On / 7 Off or 2-Day Pickup swap with.</div>' +
+        rows + '<div style="text-align:right; margin-top:8px;"><button data-pick="" style="padding:7px 14px; background:#555; color:#fff; border:none; border-radius:5px; cursor:pointer;">Cancel</button></div></div>';
+    document.body.appendChild(ov);
+    ov.addEventListener('click', function (e) {
+        var b = e.target.closest ? e.target.closest('[data-pick]') : null;
+        if (!b && e.target !== ov) return;
+        var k = b ? b.getAttribute('data-pick') : '';
+        if (b && b.disabled) return;
+        ov.remove();
+        if (k) openAutoSwap(preferType, k);
+    });
+}
+
+function openAutoSwap(preferType, partnerKey) {
     if (!activePartner) { alert('Add a swap partner first, then click Auto-Swap.'); return; }
+    if (partnerKey && partnerByKey(partnerKey)) setActivePartner(partnerKey);
+    else if (swapPartners.length > 1) { pickAutoSwapPartner(preferType); return; }
     var opts = autoSwapOptions(CURRENT_LINE, activePartner.lineKey);
     if (!opts.length) { alert(document.getElementById('autoSwapBtn').title); return; }
     if (!scheduleIsClean()) {
@@ -7939,18 +8098,19 @@ function applyAutoSwap() {
     showPlanToast('Auto-Swap done: ' + plan.applied.length + ' cycles, ' + days + ' days swapped with L' + activePartner.displayNum + '. UNDO takes it all back; drag any day back to undo just that day.');
 }
 
-// ---- partner's copy: the same swaps saved from the partner's side ----
+// ---- partner's copy: everything planned for this partner, saved from THEIR side ----
 function savePartnerCopy() {
     if (!activePartner) return;
-    var sw = activePartner.swaps || {};
-    var keys = Object.keys(sw);
-    var pEd = activePartner.edits || {};
-    if (!keys.length && !Object.keys(pEd).length) { alert('Make swaps with this partner, or changes on their line, first.'); return; }
+    var P = activePartner;
+    var sw = P.swaps || {};
+    var pEd = P.edits || {};
+    var myX = crossSwaps.filter(function (x) { return x.from === P.lineKey || x.to === P.lineKey; });
+    if (!Object.keys(sw).length && !Object.keys(pEd).length && !myX.length) { alert('Make swaps or trades with this partner, or changes on their line, first.'); return; }
     var days = {}, inverse = {};
     Object.keys(pEd).forEach(function (d) { days[d] = pEd[d]; });   // changes you planned on their line
-    keys.forEach(function (pDate) {
+    Object.keys(sw).forEach(function (pDate) {
         var r = sw[pDate];
-        var theirOrig = lineCodeOn(activePartner.lineKey, pDate);
+        var theirOrig = lineCodeOn(P.lineKey, pDate);
         if (r.dir === 'receive') {
             days[pDate] = 'SW-OFF';
             inverse[r.mainDate] = { dir: 'give', mainDate: pDate, mainBefore: theirOrig, shift: r.shift };
@@ -7959,12 +8119,44 @@ function savePartnerCopy() {
             inverse[r.mainDate] = { dir: 'receive', mainDate: pDate, mainBefore: theirOrig, shift: r.shift };
         }
     });
+    // their trades with your other partner lines become swaps with those lines in their file
+    var others = {};
+    myX.forEach(function (x) {
+        var otherKey = x.from === P.lineKey ? x.to : x.from;
+        var before = lineCodeOn(P.lineKey, x.date);
+        if (!others[otherKey]) others[otherKey] = {};
+        if (x.from === P.lineKey) {
+            days[x.date] = 'SW-OFF';
+            others[otherKey][x.date] = { dir: 'give', mainDate: x.date, mainBefore: before, shift: x.shift };
+        } else {
+            days[x.date] = 'SW-' + x.shift;
+            others[otherKey][x.date] = { dir: 'receive', mainDate: x.date, mainBefore: before, shift: x.shift };
+        }
+    });
+    var partners = [{ lineKey: CURRENT_LINE, swaps: inverse, show: true }];
+    Object.keys(others).forEach(function (k) { partners.push({ lineKey: k, swaps: others[k], show: partners.length < 3 }); });
+    // trades among the other lines in their file (you included) come along as trades between partner lines
+    var inFile = {};
+    partners.forEach(function (pp) { inFile[pp.lineKey] = true; });
+    var xs = [];
+    swapPartners.forEach(function (q) {
+        if (q === P || !inFile[q.lineKey]) return;
+        Object.keys(q.swaps || {}).forEach(function (d) {
+            var r = q.swaps[d];
+            if (r.mainDate !== d) return;
+            xs.push(r.dir === 'give' ? { from: CURRENT_LINE, to: q.lineKey, date: d, shift: r.shift } : { from: q.lineKey, to: CURRENT_LINE, date: d, shift: r.shift });
+        });
+    });
+    crossSwaps.forEach(function (x) {
+        if (x.from === P.lineKey || x.to === P.lineKey) return;
+        if (inFile[x.from] && inFile[x.to]) xs.push({ from: x.from, to: x.to, date: x.date, shift: x.shift });
+    });
     var plan = {
-        app: PLAN_APP, version: 1, bidYear: CURRENT_BID_YEAR, line: activePartner.lineKey,
+        app: PLAN_APP, version: 1, bidYear: CURRENT_BID_YEAR, line: P.lineKey,
         savedAt: new Date().toISOString(), madeBy: CURRENT_LINE,
-        days: days, marks: {}, partners: [{ lineKey: CURRENT_LINE, swaps: inverse }], activePartner: CURRENT_LINE
+        days: days, marks: {}, partners: partners, crossSwaps: xs, activePartner: CURRENT_LINE
     };
-    var name = 'YourEdit_Line' + activePartner.lineKey + '_' + CURRENT_BID_YEAR + '-' + (CURRENT_BID_YEAR + 1) + '_from_Line' + CURRENT_LINE + '.json';
+    var name = 'YourEdit_Line' + P.lineKey + '_' + CURRENT_BID_YEAR + '-' + (CURRENT_BID_YEAR + 1) + '_from_Line' + CURRENT_LINE + '.json';
     var blob = new Blob([JSON.stringify(plan, null, 2)], { type: 'application/json' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -7972,7 +8164,7 @@ function savePartnerCopy() {
     document.body.appendChild(a);
     a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
-    showPlanToast('Saved ' + name + '. Send it to L' + activePartner.displayNum + ': they open it with OPEN in their Your Edit.');
+    showPlanToast('Saved ' + name + '. Send it to L' + P.displayNum + ': they open it with OPEN in their Your Edit.');
 }
 
 // ---- opened from the Compare grid: add the partner and open Auto-Swap ----
@@ -7987,7 +8179,7 @@ window.addEventListener('DOMContentLoaded', function () {
     setTimeout(function () {
         document.getElementById('compareLineSelect').value = req.partner;
         addSwapPartner();
-        openAutoSwap(req.type);
+        openAutoSwap(req.type, req.partner);
     }, 50);
 });
 </script>
