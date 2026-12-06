@@ -7255,10 +7255,12 @@ XlBook.prototype.addSheet = function (name, rows, opts) {
     var merges = (opts.merges && opts.merges.length) ? '<mergeCells count="' + opts.merges.length + '">' + opts.merges.map(function (m) { return '<mergeCell ref="' + m + '"/>'; }).join('') + '</mergeCells>' : '';
     var setup = opts.landscape ? '<pageMargins left="0.25" right="0.25" top="0.4" bottom="0.4" header="0.2" footer="0.2"/><pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/>' : '';
     var fit = opts.landscape ? '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' : '';
+    var brks = (opts.breaks && opts.breaks.length) ? '<rowBreaks count="' + opts.breaks.length + '" manualBreakCount="' + opts.breaks.length + '">' + opts.breaks.map(function (r) { return '<brk id="' + r + '" max="16383" man="1"/>'; }).join('') + '</rowBreaks>' : '';
     this.sheets.push({
         name: name.replace(/[:\\\\/?*\\[\\]]/g, ' ').slice(0, 31),
         xml: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
-            fit + pane + (cols ? '<cols>' + cols + '</cols>' : '') + '<sheetData>' + xml.join('') + '</sheetData>' + merges + setup + '</worksheet>'
+            fit + pane + (cols ? '<cols>' + cols + '</cols>' : '') + '<sheetData>' + xml.join('') + '</sheetData>' + merges + setup + brks + '</worksheet>',
+        printTitleRow: opts.printTitleRow || 0
     });
 };
 XlBook.prototype.toBlob = function () {
@@ -7266,10 +7268,11 @@ XlBook.prototype.toBlob = function () {
     var files = [];
     var ct = H + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
         '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>';
-    var wbSheets = '', wbRels = '';
+    var wbSheets = '', wbRels = ''; var defNames = '';
     this.sheets.forEach(function (s, i) {
         ct += '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>';
         wbSheets += '<sheet name="' + xlEsc(s.name) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>';
+        if (s.printTitleRow) defNames += '<definedName name="_xlnm.Print_Titles" localSheetId="' + i + '">' + xlEsc(String.fromCharCode(39) + s.name + String.fromCharCode(39)) + '!$' + s.printTitleRow + ':$' + s.printTitleRow + '</definedName>';
         wbRels += '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>';
         files.push(['xl/worksheets/sheet' + (i + 1) + '.xml', s.xml]);
     });
@@ -7278,7 +7281,7 @@ XlBook.prototype.toBlob = function () {
     wbRels += '<Relationship Id="rId' + (n + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>';
     files.unshift(['[Content_Types].xml', ct],
         ['_rels/.rels', H + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
-        ['xl/workbook.xml', H + '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + wbSheets + '</sheets></workbook>'],
+        ['xl/workbook.xml', H + '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + wbSheets + '</sheets>' + (defNames ? '<definedNames>' + defNames + '</definedNames>' : '') + '</workbook>'],
         ['xl/_rels/workbook.xml.rels', H + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + wbRels + '</Relationships>'],
         ['xl/styles.xml', H + '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
             '<fonts count="' + this.fonts.length + '">' + this.fonts.join('') + '</fonts>' +
@@ -7413,93 +7416,111 @@ function excelFileNameFor(lineKey) {
 function excelFileName() { return excelFileNameFor(CURRENT_LINE); }
 
 // Build one workbook (Year View, Schedule, Summary) for one line
-function buildExcelFor(o) {
-    var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    var HEART = String.fromCharCode(9829);
-    var holName = o.holName, list = o.list;
+var XL_DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+var XL_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+var XL_HEART = String.fromCharCode(9829);
+var XL_HDR = { fill: 'FF87CEEB', bold: true, align: 'center', border: 'thin' };
+var XL_LBL = { fill: 'FFE0E0E0', bold: true, align: 'center', border: 'thin' };
+var XL_DOWS = { fill: 'FFF5F5F5', color: 'FF555555', size: 8, align: 'center', border: 'thin' };
+var XL_YEARS = function () { return CURRENT_BID_YEAR + '/' + (CURRENT_BID_YEAR + 1); };
+
+function xlByMonth(list) {
     var byMonth = [], monthKey = {};
     list.forEach(function (inf) {
         var mk = inf.dt.getFullYear() + '-' + inf.dt.getMonth();
         if (monthKey[mk] === undefined) { monthKey[mk] = byMonth.length; byMonth.push({ y: inf.dt.getFullYear(), m: inf.dt.getMonth(), days: {} }); }
         byMonth[monthKey[mk]].days[inf.dt.getDate()] = inf;
     });
-    var wb = new XlBook();
-    var title = CURRENT_BID_YEAR + '/' + (CURRENT_BID_YEAR + 1) + ' ' + o.lineLabel + ' - Your Edit';
-    var hdr = { fill: 'FF87CEEB', bold: true, align: 'center', border: 'thin' };
-    var lbl = { fill: 'FFE0E0E0', bold: true, align: 'center', border: 'thin' };
-    var dow = { fill: 'FFF5F5F5', color: 'FF555555', size: 8, align: 'center', border: 'thin' };
+    return byMonth;
+}
+function xlTitle(o) { return XL_YEARS() + ' ' + o.lineLabel + ' - Your Edit'; }
+function xlShort(o) { return 'L' + o.fileLine; }
+function xlDayCell(inf) {
+    return { v: inf.text + (inf.ml ? ' ' + XL_HEART : ''), s: { fill: inf.fill, color: inf.color, bold: true, size: 9, align: 'center', border: inf.hol ? 'red' : 'thin' } };
+}
+function xlEmptyDay() { return { v: '', s: { fill: 'FFD3D3D3', border: 'thin' } }; }
 
-    // ---- Sheet 1: Year View (looks like the page) ----
+// Counts for one line
+function xlStats(o) {
+    var st = { workDays: 0, offDays: 0, changed: 0, holOff: 0, holTot: 0, mlCount: 0, mlOff: 0, patWork: 0, received: 0, gave: 0 };
+    o.list.forEach(function (inf) {
+        var isOff = OFF_LIKE.indexOf(inf.text.toUpperCase()) !== -1;
+        if (isOff) st.offDays++; else st.workDays++;
+        if (OFF_LIKE.indexOf(String(inf.was).toUpperCase()) === -1) st.patWork++;
+        if (inf.was !== inf.text) st.changed++;
+        if (o.holName[inf.d]) { st.holTot++; if (isOff) st.holOff++; }
+        if (inf.ml) { st.mlCount++; if (isOff) st.mlOff++; }
+    });
+    (o.swapRows || []).forEach(function (r) { st.received += r.received; st.gave += r.gave; });
+    return st;
+}
+
+// Sheet: Year View (looks like the page)
+function xlYearSheet(o) {
     var rows = [], heights = {}, merges = [];
-    rows.push([{ v: title, s: { bold: true, size: 14 } }]); merges.push('A1:AG1'); heights[0] = 22;
-    rows.push([{ v: 'Saved ' + new Date().toLocaleString() + '   |   Red border = holiday' + (o.hasMyLife ? '   |   ' + HEART + ' = My Life date' : ''), s: { size: 9, color: 'FF555555' } }]); merges.push('A2:AG2');
-    var head = [{ v: '', s: hdr }];
-    for (var dn = 1; dn <= 31; dn++) head.push({ v: dn, s: hdr });
-    head.push({ v: '', s: hdr });
+    rows.push([{ v: xlTitle(o), s: { bold: true, size: 14 } }]); merges.push('A1:AG1'); heights[0] = 22;
+    rows.push([{ v: 'Saved ' + new Date().toLocaleString() + '   |   Red border = holiday' + (o.hasMyLife ? '   |   ' + XL_HEART + ' = My Life date' : ''), s: { size: 9, color: 'FF555555' } }]); merges.push('A2:AG2');
+    var head = [{ v: '', s: XL_HDR }];
+    for (var dn = 1; dn <= 31; dn++) head.push({ v: dn, s: XL_HDR });
+    head.push({ v: '', s: XL_HDR });
     rows.push(head);
-    byMonth.forEach(function (mo) {
-        var name = MON[mo.m], last = new Date(mo.y, mo.m + 1, 0).getDate();
-        var r1 = [{ v: '', s: lbl }], r2 = [{ v: name, s: lbl }];
+    xlByMonth(o.list).forEach(function (mo) {
+        var name = XL_MON[mo.m], last = new Date(mo.y, mo.m + 1, 0).getDate();
+        var r1 = [{ v: '', s: XL_LBL }], r2 = [{ v: name, s: XL_LBL }];
         for (var day = 1; day <= 31; day++) {
             var inf = mo.days[day];
-            if (day > last || !inf) {
-                var g = { fill: 'FFD3D3D3', border: 'thin' };
-                r1.push({ v: '', s: g }); r2.push({ v: '', s: g });
-                continue;
-            }
-            r1.push({ v: DOW[inf.dt.getDay()], s: dow });
-            r2.push({ v: inf.text + (inf.ml ? ' ' + HEART : ''), s: { fill: inf.fill, color: inf.color, bold: true, size: 9, align: 'center', border: inf.hol ? 'red' : 'thin' } });
+            if (day > last || !inf) { r1.push(xlEmptyDay()); r2.push(xlEmptyDay()); continue; }
+            r1.push({ v: XL_DOW[inf.dt.getDay()], s: XL_DOWS });
+            r2.push(xlDayCell(inf));
         }
-        r1.push({ v: '', s: lbl }); r2.push({ v: name, s: lbl });
+        r1.push({ v: '', s: XL_LBL }); r2.push({ v: name, s: XL_LBL });
         rows.push(r1); heights[rows.length - 1] = 12;
         rows.push(r2); heights[rows.length - 1] = 22;
     });
     var widths = [8]; for (var w = 0; w < 31; w++) widths.push(8.5); widths.push(8);
-    wb.addSheet('Year View', rows, { widths: widths, heights: heights, merges: merges, landscape: true });
+    return { rows: rows, opts: { widths: widths, heights: heights, merges: merges, landscape: true } };
+}
 
-    // ---- Sheet 2: Schedule (one row per day) ----
+// Sheet: Schedule (one row per day)
+function xlScheduleSheet(o) {
+    var holName = o.holName;
     var srows = [[
-        { v: 'Date', s: hdr }, { v: 'Day', s: hdr }, { v: 'Shift', s: hdr }, { v: 'Pattern Shift', s: hdr },
-        { v: 'Changed', s: hdr }, { v: 'Holiday', s: hdr }
+        { v: 'Date', s: XL_HDR }, { v: 'Day', s: XL_HDR }, { v: 'Shift', s: XL_HDR }, { v: 'Pattern Shift', s: XL_HDR },
+        { v: 'Changed', s: XL_HDR }, { v: 'Holiday', s: XL_HDR }
     ]];
-    if (o.hasMyLife) srows[0].push({ v: 'My Life', s: hdr });
-    var workDays = 0, offDays = 0, changed = 0, holOff = 0, holTot = 0, mlCount = 0, mlOff = 0, patWork = 0;
-    list.forEach(function (inf) {
-        var isOff = OFF_LIKE.indexOf(inf.text.toUpperCase()) !== -1;
-        if (isOff) offDays++; else workDays++;
-        if (OFF_LIKE.indexOf(String(inf.was).toUpperCase()) === -1) patWork++;
-        if (inf.was !== inf.text) changed++;
-        if (holName[inf.d]) { holTot++; if (isOff) holOff++; }
-        if (inf.ml) { mlCount++; if (isOff) mlOff++; }
+    if (o.hasMyLife) srows[0].push({ v: 'My Life', s: XL_HDR });
+    o.list.forEach(function (inf) {
         var row = [
             { v: (inf.dt.getMonth() + 1) + '/' + inf.dt.getDate() + '/' + inf.dt.getFullYear(), s: { border: 'thin', align: 'center' } },
-            { v: DOW[inf.dt.getDay()], s: { border: 'thin', align: 'center' } },
+            { v: XL_DOW[inf.dt.getDay()], s: { border: 'thin', align: 'center' } },
             { v: inf.text, s: { fill: inf.fill, color: inf.color, bold: true, align: 'center', border: inf.hol ? 'red' : 'thin' } },
             { v: inf.was, s: { border: 'thin', align: 'center', color: 'FF777777' } },
             { v: inf.was !== inf.text ? 'Yes' : '', s: { border: 'thin', align: 'center', bold: true, color: 'FF0000CC' } },
             { v: holName[inf.d] || '', s: { border: 'thin' } }
         ];
-        if (o.hasMyLife) row.push({ v: inf.ml ? HEART + ' ' + inf.ml : '', s: { border: 'thin', color: 'FFD81B60' } });
+        if (o.hasMyLife) row.push({ v: inf.ml ? XL_HEART + ' ' + inf.ml : '', s: { border: 'thin', color: 'FFD81B60' } });
         srows.push(row);
     });
-    wb.addSheet('Schedule', srows, { widths: o.hasMyLife ? [12, 6, 12, 13, 9, 24, 28] : [12, 6, 12, 13, 9, 24], freezeRow: 1 });
+    return { rows: srows, opts: { widths: o.hasMyLife ? [12, 6, 12, 13, 9, 24, 28] : [12, 6, 12, 13, 9, 24], freezeRow: 1 } };
+}
 
-    // ---- Sheet 3: Summary ----
+// Rows for the Summary sheet (one line)
+function xlSummaryRows(o) {
+    var st = xlStats(o);
     var k = { bold: true, border: 'thin', fill: 'FFF0F0F0' }, v = { border: 'thin', align: 'center' };
     var sum = [
-        [{ v: title, s: { bold: true, size: 14 } }],
+        [{ v: xlTitle(o), s: { bold: true, size: 14 } }],
         [],
-        [{ v: 'Work days in the line pattern', s: k }, { v: patWork, s: v }],
-        [{ v: 'Work days now (after changes)', s: k }, { v: workDays, s: v }],
-        [{ v: 'Days off now (incl. VAC, PPT, PTD, HOL, swaps off)', s: k }, { v: offDays, s: v }],
-        [{ v: 'Holidays off', s: k }, { v: holOff + ' of ' + holTot, s: v }],
-        [{ v: 'Days changed from the pattern', s: k }, { v: changed, s: v }]
+        [{ v: 'Work days in the line pattern', s: k }, { v: st.patWork, s: v }],
+        [{ v: 'Work days now (after changes)', s: k }, { v: st.workDays, s: v }],
+        [{ v: 'Days off now (incl. VAC, PPT, PTD, HOL, swaps off)', s: k }, { v: st.offDays, s: v }],
+        [{ v: 'Holidays off', s: k }, { v: st.holOff + ' of ' + st.holTot, s: v }],
+        [{ v: 'Days changed from the pattern', s: k }, { v: st.changed, s: v }]
     ];
-    if (o.hasMyLife) sum.push([{ v: 'My Life dates', s: k }, { v: mlCount ? (mlOff + ' of ' + mlCount + ' off') : 'none', s: v }]);
+    if (o.hasMyLife) sum.push([{ v: 'My Life dates', s: k }, { v: st.mlCount ? (st.mlOff + ' of ' + st.mlCount + ' off') : 'none', s: v }]);
     sum.push([]);
     if (o.swapRows && o.swapRows.length) {
-        sum.push([{ v: 'Swap partner', s: hdr }, { v: 'Received', s: hdr }, { v: 'Gave', s: hdr }, { v: 'Balance', s: hdr }]);
+        sum.push([{ v: 'Swap partner', s: XL_HDR }, { v: 'Received', s: XL_HDR }, { v: 'Gave', s: XL_HDR }, { v: 'Balance', s: XL_HDR }]);
         o.swapRows.forEach(function (r) {
             var bal = r.received - r.gave;
             sum.push([{ v: r.label, s: { border: 'thin', bold: true } }, { v: r.received, s: v }, { v: r.gave, s: v },
@@ -7508,7 +7529,110 @@ function buildExcelFor(o) {
         sum.push([]);
     }
     sum.push([{ v: o.note, s: { size: 9, color: 'FF777777' } }]);
-    wb.addSheet('Summary', sum, { widths: [44, 14, 12, 12] });
+    return sum;
+}
+var XL_SUM_WIDTHS = [44, 14, 12, 12];
+
+function buildExcelFor(o) {
+    var wb = new XlBook();
+    var y = xlYearSheet(o), s = xlScheduleSheet(o);
+    wb.addSheet('Year View', y.rows, y.opts);
+    wb.addSheet('Schedule', s.rows, s.opts);
+    wb.addSheet('Summary', xlSummaryRows(o), { widths: XL_SUM_WIDTHS });
+    return wb;
+}
+
+// ONE file, a tab per line: each line's Year View, then each line's day list, then one Summary
+function buildExcelTabs(datas) {
+    var wb = new XlBook();
+    datas.forEach(function (o) { var y = xlYearSheet(o); wb.addSheet(xlShort(o) + (o.hasMyLife ? ' (you)' : ''), y.rows, y.opts); });
+    datas.forEach(function (o) { var s = xlScheduleSheet(o); wb.addSheet(xlShort(o) + ' Days', s.rows, s.opts); });
+    var sum = [];
+    datas.forEach(function (o, i) {
+        if (i) { sum.push([]); sum.push([]); }
+        sum = sum.concat(xlSummaryRows(o));
+    });
+    wb.addSheet('Summary', sum, { widths: XL_SUM_WIDTHS });
+    return wb;
+}
+
+// Name-tag color for a line, same as the page (your line is dark)
+function xlTagColor(o) {
+    if (o.hasMyLife) return 'FF1F2937';
+    var p = partnerByKey(o.fileLine), c = p ? slotColorOf(p) : '#555555';
+    if (c.length === 4) c = '#' + c.charAt(1) + c.charAt(1) + c.charAt(2) + c.charAt(2) + c.charAt(3) + c.charAt(3);
+    return 'FF' + c.slice(1).toUpperCase();
+}
+
+// ONE file, side by side by month (like the Your Edit screen)
+function buildExcelSideBySide(datas) {
+    var wb = new XlBook();
+    var n = datas.length, rows = [], heights = {}, merges = [], breaks = [];
+    var last = xlCol(32);
+    var names = datas.map(function (o) { return xlShort(o) + (o.hasMyLife ? ' (you)' : ''); });
+    rows.push([{ v: XL_YEARS() + ' Your Edit - ' + names.join(', ') + ' side by side', s: { bold: true, size: 14 } }]); merges.push('A1:' + last + '1'); heights[0] = 22;
+    rows.push([{ v: 'Saved ' + new Date().toLocaleString() + '   |   Red border = holiday   |   SW = swap   |   ' + XL_HEART + ' = My Life date (your line)', s: { size: 9, color: 'FF555555' } }]); merges.push('A2:' + last + '2');
+    rows.push([]);
+    // Summary at the top: one block of 3 columns per line
+    var stats = datas.map(xlStats);
+    var k = { bold: true, border: 'thin', fill: 'FFF0F0F0' }, v = { border: 'thin', align: 'center' };
+    function sumRow(label, fn, styleFn) {
+        var r = [{ v: label, s: k }], rn = rows.length + 1;
+        datas.forEach(function (o, i) {
+            var c0 = 1 + i * 3;
+            r[c0] = { v: fn(o, stats[i]), s: styleFn ? styleFn(o, stats[i]) : v };
+            r[c0 + 1] = { v: '', s: v }; r[c0 + 2] = { v: '', s: v };
+            merges.push(xlCol(c0) + rn + ':' + xlCol(c0 + 2) + rn);
+        });
+        rows.push(r);
+    }
+    sumRow('Line', function (o) { return names[datas.indexOf(o)]; }, function (o) { return { fill: xlTagColor(o), color: 'FFFFFFFF', bold: true, align: 'center', border: 'thin' }; });
+    sumRow('Work days', function (o, s) { return s.workDays; });
+    sumRow('Days off', function (o, s) { return s.offDays; });
+    sumRow('Days changed', function (o, s) { return s.changed; });
+    sumRow('Holidays off', function (o, s) { return s.holOff + ' of ' + s.holTot; });
+    sumRow('Shifts received', function (o, s) { return s.received; });
+    sumRow('Shifts given', function (o, s) { return s.gave; });
+    sumRow('Balance', function (o, s) { var b = s.received - s.gave; return (b > 0 ? '+' : '') + b; },
+        function (o, s) { return { border: 'thin', align: 'center', bold: true, color: s.received === s.gave ? 'FF15803D' : 'FFB91C1C' }; });
+    rows.push([{ v: 'Received / given counts all swaps, with you and between partners. Planned in Your Edit by Line ' + CURRENT_LINE + '. It does not change anyone' + String.fromCharCode(39) + 's real bid.', s: { size: 9, color: 'FF777777' } }]);
+    merges.push('A' + rows.length + ':' + last + rows.length);
+    rows.push([]);
+    // Day numbers across the top (frozen on screen, repeated on every printed page)
+    var head = [{ v: '', s: XL_HDR }];
+    for (var dn = 1; dn <= 31; dn++) head.push({ v: dn, s: XL_HDR });
+    head.push({ v: '', s: XL_HDR });
+    rows.push(head);
+    var headRow = rows.length;
+    // Months: weekday row, then one row per line; page breaks only between months
+    var months = datas.map(function (o) { return xlByMonth(o.list); });
+    var block = 14 + n * 22 + 6, budget = 980, used = 0;
+    rows.forEach(function (r, i) { used += heights[i] || 15; });
+    months[0].forEach(function (mo, mi) {
+        if (used + block > budget && mi > 0) { breaks.push(rows.length); used = 15; }
+        used += block;
+        var name = XL_MON[mo.m] + ' ' + mo.y, lastDay = new Date(mo.y, mo.m + 1, 0).getDate();
+        var r1 = [{ v: name, s: { fill: 'FFE0E0E0', bold: true, align: 'center', border: 'thin', size: 9 } }];
+        for (var day = 1; day <= 31; day++) {
+            var inf0 = mo.days[day];
+            r1.push(day > lastDay || !inf0 ? xlEmptyDay() : { v: XL_DOW[inf0.dt.getDay()], s: XL_DOWS });
+        }
+        r1.push({ v: XL_MON[mo.m], s: XL_LBL });
+        rows.push(r1); heights[rows.length - 1] = 14;
+        datas.forEach(function (o, i) {
+            var tag = { fill: xlTagColor(o), color: 'FFFFFFFF', bold: true, align: 'center', border: 'thin', size: 9 };
+            var mm = months[i][mi], r = [{ v: names[i], s: tag }];
+            for (var d2 = 1; d2 <= 31; d2++) {
+                var inf = mm ? mm.days[d2] : null;
+                r.push(d2 > lastDay || !inf ? xlEmptyDay() : xlDayCell(inf));
+            }
+            r.push({ v: xlShort(o), s: tag });
+            rows.push(r); heights[rows.length - 1] = 22;
+        });
+        rows.push([]); heights[rows.length - 1] = 6;
+    });
+    var widths = [13]; for (var w = 0; w < 31; w++) widths.push(8.5); widths.push(10);
+    wb.addSheet('Side by Side', rows, { widths: widths, heights: heights, merges: merges, landscape: true, freezeRow: headRow, breaks: breaks, printTitleRow: headRow });
     return wb;
 }
 
@@ -7524,17 +7648,38 @@ function downloadBlob(blob, name) {
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
 }
 
-// Download the chosen lines, one file each (spaced out so the browser takes them all)
-function exportExcelLines(keys) {
+function excelJobsFor(keys) {
     var jobs = [];
     keys.forEach(function (key) {
-        if (key === CURRENT_LINE) { jobs.push({ name: excelFileName(), data: function () { return excelDataMine(); } }); return; }
+        if (key === CURRENT_LINE) { jobs.push({ key: key, name: excelFileName(), data: function () { return excelDataMine(); } }); return; }
         for (var i = 0; i < swapPartners.length; i++) if (swapPartners[i].lineKey === key) {
-            (function (p) { jobs.push({ name: excelFileNameFor(p.lineKey), data: function () { return excelDataPartner(p); } }); })(swapPartners[i]);
+            (function (p) { jobs.push({ key: p.lineKey, name: excelFileNameFor(p.lineKey), data: function () { return excelDataPartner(p); } }); })(swapPartners[i]);
         }
     });
+    return jobs;
+}
+
+function excelCombinedName(keys, mode) {
+    var first = keys[0], rest = keys.slice(1).map(function (k) { return 'L' + k; });
+    return 'YourEdit_Line' + first + (rest.length ? '_with_' + rest.join('_') : '') + '_' + CURRENT_BID_YEAR + '-' + (CURRENT_BID_YEAR + 1) +
+        (mode === 'side' ? '_side-by-side' : '') + '.xlsx';
+}
+
+// Download the chosen lines.
+// mode: 'separate' = one file each (spaced out so the browser takes them all)
+//       'tabs'     = one file, a tab per line
+//       'side'     = one file, all lines side by side by month
+function exportExcelLines(keys, mode) {
+    var jobs = excelJobsFor(keys);
     if (!jobs.length) return;
     try {
+        if (jobs.length > 1 && (mode === 'tabs' || mode === 'side')) {
+            var datas = jobs.map(function (j) { return j.data(); });
+            var name = excelCombinedName(jobs.map(function (j) { return j.key; }), mode);
+            downloadBlob((mode === 'side' ? buildExcelSideBySide(datas) : buildExcelTabs(datas)).toBlob(), name);
+            showPlanToast('Saved ' + name + ' for Excel: ' + jobs.length + ' lines in one file' + (mode === 'side' ? ', side by side by month.' : ', a tab for each line.'));
+            return;
+        }
         var made = jobs.map(function (j) { return { name: j.name, blob: buildExcelFor(j.data()).toBlob() }; });
         made.forEach(function (m, n) { setTimeout(function () { downloadBlob(m.blob, m.name); }, n * 700); });
         showPlanToast(made.length === 1
@@ -7545,29 +7690,53 @@ function exportExcelLines(keys) {
     }
 }
 
+function getExcelMode() {
+    var m = 'separate';
+    try { m = localStorage.getItem('polish_bid_excel_mode') || 'separate'; } catch (e) {}
+    return (m === 'tabs' || m === 'side') ? m : 'separate';
+}
+function setExcelMode(m) { try { localStorage.setItem('polish_bid_excel_mode', m); } catch (e) {} }
+
 function saveExcel() {
-    if (!swapPartners.length) { exportExcelLines([CURRENT_LINE]); return; }
+    if (!swapPartners.length) { exportExcelLines([CURRENT_LINE], 'separate'); return; }
     var old = document.getElementById('excelPickOverlay');
     if (old) old.remove();
     var ov = document.createElement('div');
     ov.id = 'excelPickOverlay';
     ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:10000;display:flex;align-items:center;justify-content:center;';
-    var rowsHtml = '<label style="display:flex;align-items:center;gap:8px;background:#16213e;border:1px solid #333;border-radius:6px;padding:8px 10px;cursor:pointer;font-size:14px;"><input type="checkbox" value="' + CURRENT_LINE + '" checked> <b>My line</b> &nbsp;L' + CURRENT_LINE + '</label>';
+    var boxCss = 'display:flex;align-items:center;gap:8px;background:#16213e;border:1px solid #333;border-radius:6px;padding:8px 10px;cursor:pointer;font-size:14px;';
+    var rowsHtml = '<label style="' + boxCss + '"><input type="checkbox" value="' + CURRENT_LINE + '" checked> <b>My line</b> &nbsp;L' + CURRENT_LINE + '</label>';
     swapPartners.forEach(function (p) {
-        rowsHtml += '<label style="display:flex;align-items:center;gap:8px;background:#16213e;border:1px solid #333;border-radius:6px;padding:8px 10px;cursor:pointer;font-size:14px;"><input type="checkbox" value="' + p.lineKey + '"> Partner &nbsp;<b>L' + p.displayLabel + '</b></label>';
+        rowsHtml += '<label style="' + boxCss + '"><input type="checkbox" value="' + p.lineKey + '"> Partner &nbsp;<b>L' + p.displayLabel + '</b></label>';
     });
-    ov.innerHTML = '<div style="background:#1a1a2e;color:#eee;border:2px solid #107c41;border-radius:10px;padding:18px 22px;min-width:320px;max-width:460px;font-family:Arial,sans-serif;">' +
+    var mode = getExcelMode();
+    var modeCss = 'display:flex;align-items:flex-start;gap:8px;padding:5px 4px;cursor:pointer;font-size:13px;';
+    function modeOpt(val, title, sub) {
+        return '<label style="' + modeCss + '"><input type="radio" name="xlMode" value="' + val + '"' + (mode === val ? ' checked' : '') + ' style="margin-top:3px;"><span><b>' + title + '</b><br><span style="font-size:11px;color:#aaa;">' + sub + '</span></span></label>';
+    }
+    ov.innerHTML = '<div style="background:#1a1a2e;color:#eee;border:2px solid #107c41;border-radius:10px;padding:18px 22px;min-width:340px;max-width:480px;font-family:Arial,sans-serif;">' +
         '<h3 style="margin:0 0 6px;color:#4ade80;">📊 Save to Excel</h3>' +
-        '<div style="font-size:12px;color:#bbb;margin-bottom:12px;">Pick the lines you want. Each line downloads as its own Excel file, in the normal colors.</div>' +
+        '<div style="font-size:12px;color:#bbb;margin-bottom:12px;">Pick the lines you want, in the normal colors.</div>' +
         '<div id="xlPickList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">' + rowsHtml + '</div>' +
-        '<div style="font-size:12px;margin-bottom:14px;"><a href="#" id="xlAll" style="color:#93c5fd;">Select all</a> &nbsp;|&nbsp; <a href="#" id="xlNone" style="color:#93c5fd;">Clear</a></div>' +
+        '<div style="font-size:12px;margin-bottom:12px;"><a href="#" id="xlAll" style="color:#93c5fd;">Select all</a> &nbsp;|&nbsp; <a href="#" id="xlNone" style="color:#93c5fd;">Clear</a></div>' +
+        '<div id="xlModeBox" style="border-top:1px solid #333;padding-top:10px;margin-bottom:14px;">' +
+        '<div style="font-size:12px;color:#4ade80;font-weight:bold;margin-bottom:4px;">With more than one line:</div>' +
+        modeOpt('separate', 'Separate files', 'One Excel file for each line.') +
+        modeOpt('tabs', 'One file, a tab per line', 'Each line on its own tab, plus a day list for each and one Summary.') +
+        modeOpt('side', 'One file, side by side by month', 'Like the Your Edit screen: every line under each other, month by month. Prints landscape with page breaks only between months.') +
+        '</div>' +
         '<div style="display:flex;gap:8px;justify-content:flex-end;">' +
         '<button id="xlCancel" style="padding:8px 14px;background:#555;color:#fff;border:none;border-radius:5px;cursor:pointer;">Cancel</button>' +
         '<button id="xlGo" style="padding:8px 16px;background:#107c41;color:#fff;font-weight:bold;border:none;border-radius:5px;cursor:pointer;">Download</button>' +
         '</div></div>';
     document.body.appendChild(ov);
     var boxes = ov.querySelectorAll('#xlPickList input');
-    function setAll(v) { for (var i = 0; i < boxes.length; i++) boxes[i].checked = v; }
+    var modeBox = ov.querySelector('#xlModeBox');
+    function countChecked() { var c = 0; for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) c++; return c; }
+    function refreshMode() { modeBox.style.opacity = countChecked() > 1 ? '1' : '0.45'; }
+    for (var bi = 0; bi < boxes.length; bi++) boxes[bi].addEventListener('change', refreshMode);
+    function setAll(v) { for (var i = 0; i < boxes.length; i++) boxes[i].checked = v; refreshMode(); }
+    refreshMode();
     ov.querySelector('#xlAll').onclick = function (e) { e.preventDefault(); setAll(true); };
     ov.querySelector('#xlNone').onclick = function (e) { e.preventDefault(); setAll(false); };
     ov.querySelector('#xlCancel').onclick = function () { ov.remove(); };
@@ -7576,8 +7745,10 @@ function saveExcel() {
         var keys = [];
         for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) keys.push(boxes[i].value);
         if (!keys.length) { alert('Check at least one line.'); return; }
+        var r = ov.querySelector('input[name="xlMode"]:checked'), m = r ? r.value : 'separate';
+        setExcelMode(m);
         ov.remove();
-        exportExcelLines(keys);
+        exportExcelLines(keys, m);
     };
 }
 
