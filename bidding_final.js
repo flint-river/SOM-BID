@@ -14,6 +14,9 @@
     let confirmations = {};
     let bidHistory = {};        // Stores history arrays for each person: { "g1-1": [{line: "42", timestamp: "..."}, ...], ... }
     let rollbackStack = [];     // Stores rollback snapshots for multi-level undo
+    let pickTimes = {};         // key -> time that person's current line was picked (shared, for the rebid clock)
+    let pickSeen = {};          // assignments as last loaded/saved, to spot new picks
+    let cloudLastUpdated = '';  // lastUpdated from Firebase (rebid clock fallback for picks made before pickTimes existed)
     let showBidHistory = false; // Toggle for showing Prev column
     let liveMode = false;       // Live mode for bid day - faster refresh
     let liveRefreshInterval = null;
@@ -508,6 +511,9 @@
 		confirmations = data.confirmations || {};
                 bidHistory = data.bidHistory || {};
                 rollbackStack = data.rollbackStack || [];
+                pickTimes = data.pickTimes || {};
+                cloudLastUpdated = data.lastUpdated || '';
+                pickSeen = Object.assign({}, assignments);
                 
                 // Backup to localStorage
                 saveHistoryToLocal();
@@ -647,6 +653,7 @@
             : '/bid.json';
 
         setSyncStatus('syncing', 'Saving...');
+        stampPickTimes();
         try {
             await fetch(`${FIREBASE_URL}${dataPath}`, {
                 method: 'PUT',
@@ -656,6 +663,7 @@
                     confirmations: confirmations,
                     bidHistory: bidHistory,
                     rollbackStack: rollbackStack,
+                    pickTimes: pickTimes,
                     lastUpdated: new Date().toISOString()
                 })
             });
@@ -666,6 +674,16 @@
             console.error('Failed to save to cloud:', err);
             setSyncStatus('error', 'Save failed');
         }
+    }
+
+    // Note the time of every new or changed pick (used by the rebid box's clock)
+    function stampPickTimes() {
+        var now = new Date().toISOString();
+        Object.keys(assignments).forEach(function (k) {
+            if (assignments[k] && pickSeen[k] !== assignments[k]) pickTimes[k] = now;
+        });
+        Object.keys(pickTimes).forEach(function (k) { if (!assignments[k]) delete pickTimes[k]; });
+        pickSeen = Object.assign({}, assignments);
     }
 
     function setSyncStatus(status, text) {
@@ -1010,7 +1028,19 @@
             if (k.split('-')[0] === prefix && n < next.nbr && orig[k] && !taken[orig[k]]) lines.push({ line: orig[k], from: n });
         });
         lines.sort(function (a, b) { return (parseInt(getDisplayNumber(a.line), 10) || 0) - (parseInt(getDisplayNumber(b.line), 10) || 0); });
-        return { prefix: prefix, type: prefix === 'g1' ? 'SSOM' : 'SOM', next: next, lines: lines, startNbr: startNbr, when: firstTime, orig: orig };
+        // The clock: since the last pick in this group after the rebid started (or since the rebid started)
+        var clockFrom = t0, picked = false;
+        Object.keys(assignments).forEach(function (k) {
+            if (k.split('-')[0] !== prefix || parseInt(k.split('-')[1], 10) < startNbr) return;
+            picked = true;
+            var t = Date.parse(pickTimes[k]);
+            if (!isNaN(t) && t > clockFrom) clockFrom = t;
+        });
+        if (picked && clockFrom === t0) {   // picks made before pick times were saved: use the last save
+            var lu = Date.parse(cloudLastUpdated);
+            if (!isNaN(lu) && lu > clockFrom) clockFrom = lu;
+        }
+        return { prefix: prefix, type: prefix === 'g1' ? 'SSOM' : 'SOM', next: next, lines: lines, startNbr: startNbr, when: firstTime, orig: orig, clockFrom: clockFrom };
     }
 
     function rebidBoxCss() {
@@ -1048,6 +1078,8 @@
             '#rebidBox .rb-h-chg td:last-child{color:#f0a500;font-weight:bold;}' +
             '#rebidBox .rb-h-same td:last-child{color:#4ecca3;}' +
             '#rebidBox .rb-h-wait td{color:#888;}' +
+            '#rebidBox .rb-clock{font-size:12px;color:#ccc;margin:-2px 0 7px;}' +
+            '#rebidBox .rb-clock b{font-family:Consolas,monospace;font-size:15px;color:#f0a500;letter-spacing:.5px;}' +
             '#rebidBox .rb-foot{color:#888;font-size:11px;margin-top:6px;line-height:1.3;}';
         document.head.appendChild(st);
     }
@@ -1074,7 +1106,8 @@
             'These lines are open now but were <b>already taken</b> when the person up next bid before. Click a line to see it.</div>';
         infos.forEach(function (inf) {
             var who = '#' + inf.next.nbr + ' ' + rbEsc(inf.next.name);
-            html += '<div class="rb-sec" data-rb-group="' + inf.prefix + '"><div class="rb-next"><span class="rb-type">' + inf.type + '</span>Up next: <b>' + who + '</b></div>';
+            html += '<div class="rb-sec" data-rb-group="' + inf.prefix + '"><div class="rb-next"><span class="rb-type">' + inf.type + '</span>Up next: <b>' + who + '</b></div>' +
+                '<div class="rb-clock" title="Time since the last ' + inf.type + ' line was picked in this rebid">&#9201; On the clock <b data-rb-clock="' + inf.clockFrom + '">' + rbClockText(inf.clockFrom) + '</b></div>';
             if (inf.lines.length) {
                 html += '<div class="rb-lines">' + inf.lines.map(function (x) {
                     var l = byKey[x.line] || {};
@@ -1096,6 +1129,16 @@
         if (isNew) rbPlace(box); else rbClamp(box);
         rbWire(box);
     }
+
+    function rbClockText(from) {
+        var sec = Math.max(0, Math.floor((Date.now() - from) / 1000));
+        var h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, x = sec % 60;
+        return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m + ':' + (x < 10 ? '0' : '') + x;
+    }
+    setInterval(function () {
+        var els = document.querySelectorAll('#rebidBox [data-rb-clock]');
+        for (var i = 0; i < els.length; i++) els[i].textContent = rbClockText(+els[i].getAttribute('data-rb-clock'));
+    }, 1000);
 
     function rbHistOn() { try { return localStorage.getItem('polish_bid_rebid_hist') === '1'; } catch (e) { return false; } }
 
@@ -11929,6 +11972,8 @@ const ANNUAL_BID = ${JSON.stringify(setupData.linePatterns, null, 2)};
             confirmations = {};
             bidHistory = {};
             rollbackStack = [];
+            pickTimes = {};
+            pickSeen = {};
             
             localStorage.removeItem('polish_bid_assignments_v4');
             localStorage.removeItem('polish_bid_history_backup');
