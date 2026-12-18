@@ -961,7 +961,168 @@
         renderAllLines();
         renderHolidaySubheaders();
         updateStats();
+        try { updateRebidBox(); } catch (e) { console.error('Rebid box:', e); }
     }
+
+    // ===========================================
+    // REBID HELPER: small box showing which open lines are NEW for the person up next
+    // (lines that were already taken when they bid before the most recent rollback)
+    // ===========================================
+    var REBID_WINDOW_MS = 3 * 24 * 3600 * 1000;   // rollbacks within 3 days of the newest count as one rebid
+
+    function rbEsc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+    function isVacantName(name) { return /^\s*\(?\s*vacant\s*\)?\s*$/i.test(String(name || '')); }
+
+    function rebidInfoFor(prefix) {
+        var group = prefix === 'g1' ? GROUP1 : GROUP2;
+        var stack = Array.isArray(rollbackStack) ? rollbackStack : (rollbackStack ? Object.values(rollbackStack) : []);
+        var snaps = stack.filter(function (s) {
+            return s && s.type !== 'restore' && typeof s.triggerKey === 'string' && s.triggerKey.split('-')[0] === prefix && !isNaN(Date.parse(s.timestamp));
+        });
+        if (!snaps.length) return null;
+        var t0 = Math.max.apply(null, snaps.map(function (s) { return Date.parse(s.timestamp); }));
+        var used = snaps.filter(function (s) { var t = Date.parse(s.timestamp); return t <= t0 && t0 - t <= REBID_WINDOW_MS; })
+            .sort(function (a, b) { return Date.parse(a.timestamp) - Date.parse(b.timestamp); });   // oldest first
+        var orig = {}, startNbr = Infinity, firstTime = used[0].timestamp;
+        used.forEach(function (s) {
+            var n = parseInt(s.triggerKey.split('-')[1], 10);
+            if (n < startNbr) startNbr = n;
+            var sa = s.savedAssignments || {};
+            Object.keys(sa).forEach(function (k) { if (orig[k] === undefined) orig[k] = sa[k]; });   // oldest = the line from before the rebid
+        });
+        var people = group.filter(function (p) { return p.nbr >= startNbr; }).sort(function (a, b) { return a.nbr - b.nbr; });
+        var next = null;
+        for (var i = 0; i < people.length; i++) {
+            if (!assignments[prefix + '-' + people[i].nbr] && !isVacantName(people[i].name)) { next = people[i]; break; }
+        }
+        if (!next) return null;   // everyone in this group has rebid
+        var taken = {};
+        Object.keys(assignments).forEach(function (k) { taken[assignments[k]] = true; });
+        var lines = [];
+        Object.keys(orig).forEach(function (k) {
+            var n = parseInt(k.split('-')[1], 10);
+            if (k.split('-')[0] === prefix && n < next.nbr && orig[k] && !taken[orig[k]]) lines.push({ line: orig[k], from: n });
+        });
+        lines.sort(function (a, b) { return (parseInt(getDisplayNumber(a.line), 10) || 0) - (parseInt(getDisplayNumber(b.line), 10) || 0); });
+        return { prefix: prefix, type: prefix === 'g1' ? 'SSOM' : 'SOM', next: next, lines: lines, startNbr: startNbr, when: firstTime };
+    }
+
+    function rebidBoxCss() {
+        if (document.getElementById('rebidBoxCss')) return;
+        var st = document.createElement('style');
+        st.id = 'rebidBoxCss';
+        st.textContent =
+            '#rebidBox{position:fixed;z-index:9000;width:290px;max-width:calc(100vw - 16px);background:#1a1a2e;color:#eee;border:2px solid #f0a500;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.55);font-family:Arial,sans-serif;font-size:12px;}' +
+            '#rebidBox .rb-head{display:flex;align-items:center;gap:6px;padding:7px 8px 7px 10px;background:#f0a500;color:#1a1a2e;font-weight:bold;font-size:13px;cursor:move;border-radius:7px 7px 0 0;user-select:none;touch-action:none;}' +
+            '#rebidBox.rb-min .rb-head{border-radius:7px;}' +
+            '#rebidBox .rb-head span{flex:1;}' +
+            '#rebidBox .rb-head button{background:#1a1a2e;color:#f0a500;border:none;border-radius:4px;width:24px;height:22px;font-weight:bold;cursor:pointer;font-size:13px;line-height:1;}' +
+            '#rebidBox .rb-body{padding:9px 10px 10px;max-height:60vh;overflow:auto;}' +
+            '#rebidBox.rb-min .rb-body{display:none;}' +
+            '#rebidBox .rb-intro{color:#bbb;line-height:1.35;margin-bottom:8px;}' +
+            '#rebidBox .rb-sec{border-top:1px solid #333;padding-top:8px;margin-top:8px;}' +
+            '#rebidBox .rb-next{font-size:13px;margin-bottom:6px;}' +
+            '#rebidBox .rb-next b{color:#4ecca3;}' +
+            '#rebidBox .rb-type{display:inline-block;background:#16213e;border:1px solid #4ecca3;color:#4ecca3;border-radius:4px;padding:0 5px;font-size:10px;font-weight:bold;margin-right:4px;}' +
+            '#rebidBox .rb-lines{display:flex;flex-wrap:wrap;gap:6px;}' +
+            '#rebidBox .rb-line{cursor:pointer;border-radius:6px;padding:4px 8px;font-weight:bold;font-size:14px;border:1px solid rgba(255,255,255,.35);text-align:center;min-width:44px;}' +
+            '#rebidBox .rb-line small{display:block;font-size:9px;font-weight:normal;opacity:.85;}' +
+            '#rebidBox .rb-line:hover{outline:2px solid #fff;}' +
+            '#rebidBox .rb-none{color:#ddd;background:#16213e;border-radius:6px;padding:6px 8px;line-height:1.35;}' +
+            '#rebidBox .rb-foot{color:#888;font-size:11px;margin-top:6px;line-height:1.3;}';
+        document.head.appendChild(st);
+    }
+
+    function updateRebidBox() {
+        if (typeof GROUP1 === 'undefined' || typeof ANNUAL_BID === 'undefined') return;
+        var infos = [rebidInfoFor('g1'), rebidInfoFor('g2')].filter(function (x) { return x; });
+        var box = document.getElementById('rebidBox');
+        if (!infos.length) { if (box) box.remove(); return; }
+        rebidBoxCss();
+        var isNew = !box;
+        if (isNew) {
+            box = document.createElement('div');
+            box.id = 'rebidBox';
+            document.body.appendChild(box);
+        }
+        var byKey = {};
+        ANNUAL_BID.forEach(function (l) { byKey[l.lineNbr] = l; });
+        var started = new Date(infos.map(function (i) { return i.when; }).sort()[0]);
+        var html = '<div class="rb-head" id="rebidBoxHead"><span>&#128260; Rebid: newly open lines</span>' +
+            '<button type="button" id="rebidBoxMin" title="Shrink or open this box">' + (rbIsMin() ? '+' : '&ndash;') + '</button></div>' +
+            '<div class="rb-body"><div class="rb-intro">A partial rebid started ' + started.toLocaleDateString() + '. ' +
+            'These lines are open now but were <b>already taken</b> when the person up next bid before. Click a line to see it.</div>';
+        infos.forEach(function (inf) {
+            var who = '#' + inf.next.nbr + ' ' + rbEsc(inf.next.name);
+            html += '<div class="rb-sec" data-rb-group="' + inf.prefix + '"><div class="rb-next"><span class="rb-type">' + inf.type + '</span>Up next: <b>' + who + '</b></div>';
+            if (inf.lines.length) {
+                html += '<div class="rb-lines">' + inf.lines.map(function (x) {
+                    var l = byKey[x.line] || {};
+                    var bg = l.lineColorCode !== undefined ? getColorForCode(l.lineColorCode) : '#16213e';
+                    var fg = l.lineColorCode !== undefined && !needsLightText(l.lineColorCode) ? '#000' : '#fff';
+                    return '<div class="rb-line" data-rb-line="' + rbEsc(x.line) + '" style="background:' + bg + ';color:' + fg + ';" title="' + rbEsc(l.lineDesc || '') + '">' +
+                        rbEsc(getDisplayNumber(x.line)) + '<small>was #' + x.from + '</small></div>';
+                }).join('') + '</div>' +
+                    '<div class="rb-foot">Every other open ' + inf.type + ' line was already open to ' + rbEsc(inf.next.name) + ' before.</div>';
+            } else {
+                html += '<div class="rb-none">No new lines for ' + rbEsc(inf.next.name) + '. The open ' + inf.type + ' lines are the same ones that were open to them in the original bid.</div>';
+            }
+            html += '</div>';
+        });
+        html += '</div>';
+        box.innerHTML = html;
+        box.classList.toggle('rb-min', rbIsMin());
+        if (isNew) rbPlace(box); else rbClamp(box);
+        rbWire(box);
+    }
+
+    function rbIsMin() { try { return localStorage.getItem('polish_bid_rebid_min') === '1'; } catch (e) { return false; } }
+
+    function rbPlace(box) {
+        var pos = null;
+        try { pos = JSON.parse(localStorage.getItem('polish_bid_rebid_pos') || 'null'); } catch (e) {}
+        var w = box.offsetWidth || 290, h = box.offsetHeight || 120;
+        var x = pos ? pos.x : window.innerWidth - w - 16, y = pos ? pos.y : window.innerHeight - h - 16;
+        box.style.left = Math.max(4, Math.min(x, window.innerWidth - w - 4)) + 'px';
+        box.style.top = Math.max(4, Math.min(y, window.innerHeight - 40)) + 'px';
+        rbClamp(box);
+    }
+
+    // Keep the whole box on screen when its contents grow
+    function rbClamp(box) {
+        var r = box.getBoundingClientRect();
+        if (r.bottom > window.innerHeight - 4) box.style.top = Math.max(4, window.innerHeight - r.height - 4) + 'px';
+        if (r.right > window.innerWidth - 4) box.style.left = Math.max(4, window.innerWidth - r.width - 4) + 'px';
+    }
+
+    function rbWire(box) {
+        box.querySelector('#rebidBoxMin').onclick = function (e) {
+            e.stopPropagation();
+            var min = !rbIsMin();
+            try { localStorage.setItem('polish_bid_rebid_min', min ? '1' : '0'); } catch (er) {}
+            box.classList.toggle('rb-min', min);
+            this.innerHTML = min ? '+' : '&ndash;';
+            rbPlace(box);
+        };
+        var lines = box.querySelectorAll('[data-rb-line]');
+        for (var i = 0; i < lines.length; i++) lines[i].onclick = function () { showCalendar(this.getAttribute('data-rb-line')); };
+        var head = box.querySelector('#rebidBoxHead');
+        head.onpointerdown = function (e) {
+            if (e.target.closest('button')) return;
+            var r = box.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+            head.setPointerCapture(e.pointerId);
+            head.onpointermove = function (ev) {
+                var x = Math.max(4, Math.min(ev.clientX - dx, window.innerWidth - box.offsetWidth - 4));
+                var y = Math.max(4, Math.min(ev.clientY - dy, window.innerHeight - 40));
+                box.style.left = x + 'px'; box.style.top = y + 'px';
+            };
+            head.onpointerup = function () {
+                head.onpointermove = null; head.onpointerup = null;
+                try { localStorage.setItem('polish_bid_rebid_pos', JSON.stringify({ x: parseInt(box.style.left, 10), y: parseInt(box.style.top, 10) })); } catch (er) {}
+            };
+        };
+    }
+    window.addEventListener('resize', function () { var b = document.getElementById('rebidBox'); if (b) rbPlace(b); });
 
     function getLineToBidder() {
         const lineToName = {};
