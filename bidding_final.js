@@ -1010,7 +1010,7 @@
             if (k.split('-')[0] === prefix && n < next.nbr && orig[k] && !taken[orig[k]]) lines.push({ line: orig[k], from: n });
         });
         lines.sort(function (a, b) { return (parseInt(getDisplayNumber(a.line), 10) || 0) - (parseInt(getDisplayNumber(b.line), 10) || 0); });
-        return { prefix: prefix, type: prefix === 'g1' ? 'SSOM' : 'SOM', next: next, lines: lines, startNbr: startNbr, when: firstTime };
+        return { prefix: prefix, type: prefix === 'g1' ? 'SSOM' : 'SOM', next: next, lines: lines, startNbr: startNbr, when: firstTime, orig: orig };
     }
 
     function rebidBoxCss() {
@@ -1018,10 +1018,10 @@
         var st = document.createElement('style');
         st.id = 'rebidBoxCss';
         st.textContent =
-            '#rebidBox{position:fixed;z-index:9000;width:290px;max-width:calc(100vw - 16px);background:#1a1a2e;color:#eee;border:2px solid #f0a500;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.55);font-family:Arial,sans-serif;font-size:12px;}' +
+            '#rebidBox{position:fixed;z-index:9000;width:330px;max-width:calc(100vw - 16px);background:#1a1a2e;color:#eee;border:2px solid #f0a500;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.55);font-family:Arial,sans-serif;font-size:12px;}' +
             '#rebidBox .rb-head{display:flex;align-items:center;gap:6px;padding:7px 8px 7px 10px;background:#f0a500;color:#1a1a2e;font-weight:bold;font-size:13px;cursor:move;border-radius:7px 7px 0 0;user-select:none;touch-action:none;}' +
             '#rebidBox.rb-min .rb-head{border-radius:7px;}' +
-            '#rebidBox .rb-head span{flex:1;}' +
+            '#rebidBox .rb-head span{flex:1;white-space:nowrap;}' +
             '#rebidBox .rb-head button{background:#1a1a2e;color:#f0a500;border:none;border-radius:4px;width:24px;height:22px;font-weight:bold;cursor:pointer;font-size:13px;line-height:1;}' +
             '#rebidBox .rb-body{padding:9px 10px 10px;max-height:60vh;overflow:auto;}' +
             '#rebidBox.rb-min .rb-body{display:none;}' +
@@ -1035,6 +1035,19 @@
             '#rebidBox .rb-line small{display:block;font-size:9px;font-weight:normal;opacity:.85;}' +
             '#rebidBox .rb-line:hover{outline:2px solid #fff;}' +
             '#rebidBox .rb-none{color:#ddd;background:#16213e;border-radius:6px;padding:6px 8px;line-height:1.35;}' +
+            '#rebidBox .rb-head .rb-histbtn{width:auto;padding:0 7px;font-size:11px;}' +
+            '#rebidBox .rb-head .rb-histbtn.on{background:#4ecca3;color:#1a1a2e;}' +
+            '#rebidBox .rb-hist{margin-top:8px;background:#16213e;border-radius:6px;padding:6px;}' +
+            '#rebidBox .rb-h-title{font-weight:bold;color:#f0a500;}' +
+            '#rebidBox .rb-h-sum{color:#aaa;font-size:11px;margin:2px 0 5px;}' +
+            '#rebidBox .rb-hist table{width:100%;border-collapse:collapse;font-size:11px;}' +
+            '#rebidBox .rb-hist th{color:#888;font-weight:normal;text-align:left;border-bottom:1px solid #333;padding:2px 3px;}' +
+            '#rebidBox .rb-hist td{padding:2px 3px;border-bottom:1px solid #222;}' +
+            '#rebidBox .rb-h-name{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+            '#rebidBox .rb-hist a{color:#93c5fd;font-weight:bold;}' +
+            '#rebidBox .rb-h-chg td:last-child{color:#f0a500;font-weight:bold;}' +
+            '#rebidBox .rb-h-same td:last-child{color:#4ecca3;}' +
+            '#rebidBox .rb-h-wait td{color:#888;}' +
             '#rebidBox .rb-foot{color:#888;font-size:11px;margin-top:6px;line-height:1.3;}';
         document.head.appendChild(st);
     }
@@ -1055,6 +1068,7 @@
         ANNUAL_BID.forEach(function (l) { byKey[l.lineNbr] = l; });
         var started = new Date(infos.map(function (i) { return i.when; }).sort()[0]);
         var html = '<div class="rb-head" id="rebidBoxHead"><span>&#128260; Rebid: newly open lines</span>' +
+            '<button type="button" id="rebidBoxHist" class="rb-histbtn' + (rbHistOn() ? ' on' : '') + '" title="Show what changed from the previous bid">&#128220; History</button>' +
             '<button type="button" id="rebidBoxMin" title="Shrink or open this box">' + (rbIsMin() ? '+' : '&ndash;') + '</button></div>' +
             '<div class="rb-body"><div class="rb-intro">A partial rebid started ' + started.toLocaleDateString() + '. ' +
             'These lines are open now but were <b>already taken</b> when the person up next bid before. Click a line to see it.</div>';
@@ -1073,6 +1087,7 @@
             } else {
                 html += '<div class="rb-none">No new lines for ' + rbEsc(inf.next.name) + '. The open ' + inf.type + ' lines are the same ones that were open to them in the original bid.</div>';
             }
+            if (rbHistOn()) html += rbHistoryHTML(inf);
             html += '</div>';
         });
         html += '</div>';
@@ -1080,6 +1095,28 @@
         box.classList.toggle('rb-min', rbIsMin());
         if (isNew) rbPlace(box); else rbClamp(box);
         rbWire(box);
+    }
+
+    function rbHistOn() { try { return localStorage.getItem('polish_bid_rebid_hist') === '1'; } catch (e) { return false; } }
+
+    // Everyone in the rebid: the line they had before, and what they have now
+    function rbHistoryHTML(inf) {
+        var keys = Object.keys(inf.orig).filter(function (k) { return k.split('-')[0] === inf.prefix; })
+            .sort(function (a, b) { return parseInt(a.split('-')[1], 10) - parseInt(b.split('-')[1], 10); });
+        var changed = 0, same = 0, waiting = 0;
+        var rows = keys.map(function (k) {
+            var nbr = parseInt(k.split('-')[1], 10), name = rbNameAt(inf.prefix, nbr);
+            var before = inf.orig[k], now = assignments[k], st, cls;
+            if (isVacantName(name)) { st = 'vacant'; cls = 'rb-h-wait'; }
+            else if (!now) { st = nbr === inf.next.nbr ? 'up next' : 'not yet'; cls = 'rb-h-wait'; waiting++; }
+            else if (now === before) { st = 'same'; cls = 'rb-h-same'; same++; }
+            else { st = 'changed'; cls = 'rb-h-chg'; changed++; }
+            return '<tr class="' + cls + '"><td>' + nbr + '</td><td class="rb-h-name">' + rbEsc(name) + '</td><td>' + rbEsc(getDisplayNumber(before)) +
+                '</td><td>' + (now ? '<a href="#" data-rb-line="' + rbEsc(now) + '">' + rbEsc(getDisplayNumber(now)) + '</a>' : '&mdash;') + '</td><td>' + st + '</td></tr>';
+        }).join('');
+        return '<div class="rb-hist"><div class="rb-h-title">' + inf.type + ' changes from the previous bid</div>' +
+            '<div class="rb-h-sum">' + changed + ' changed &middot; ' + same + ' same &middot; ' + waiting + ' still to pick</div>' +
+            '<table><tr><th>#</th><th>Name</th><th>Before</th><th>Now</th><th></th></tr>' + rows + '</table></div>';
     }
 
     function rbIsMin() { try { return localStorage.getItem('polish_bid_rebid_min') === '1'; } catch (e) { return false; } }
@@ -1110,8 +1147,13 @@
             this.innerHTML = min ? '+' : '&ndash;';
             rbPlace(box);
         };
+        box.querySelector('#rebidBoxHist').onclick = function (e) {
+            e.stopPropagation();
+            try { localStorage.setItem('polish_bid_rebid_hist', rbHistOn() ? '0' : '1'); localStorage.setItem('polish_bid_rebid_min', '0'); } catch (er) {}
+            updateRebidBox();
+        };
         var lines = box.querySelectorAll('[data-rb-line]');
-        for (var i = 0; i < lines.length; i++) lines[i].onclick = function () { showCalendar(this.getAttribute('data-rb-line')); };
+        for (var i = 0; i < lines.length; i++) lines[i].onclick = function (ev) { ev.preventDefault(); showCalendar(this.getAttribute('data-rb-line')); };
         var head = box.querySelector('#rebidBoxHead');
         head.onpointerdown = function (e) {
             if (e.target.closest('button')) return;
