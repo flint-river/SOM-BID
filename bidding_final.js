@@ -973,6 +973,12 @@
     function rbEsc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
     function isVacantName(name) { return /^\s*\(?\s*vacant\s*\)?\s*$/i.test(String(name || '')); }
 
+    function rbNameAt(prefix, nbr) {
+        var group = prefix === 'g1' ? GROUP1 : GROUP2;
+        var p = group.find(function (x) { return x.nbr === nbr; });
+        return p && p.name ? p.name : '#' + nbr;
+    }
+
     function rebidInfoFor(prefix) {
         var group = prefix === 'g1' ? GROUP1 : GROUP2;
         var stack = Array.isArray(rollbackStack) ? rollbackStack : (rollbackStack ? Object.values(rollbackStack) : []);
@@ -1061,7 +1067,7 @@
                     var bg = l.lineColorCode !== undefined ? getColorForCode(l.lineColorCode) : '#16213e';
                     var fg = l.lineColorCode !== undefined && !needsLightText(l.lineColorCode) ? '#000' : '#fff';
                     return '<div class="rb-line" data-rb-line="' + rbEsc(x.line) + '" style="background:' + bg + ';color:' + fg + ';" title="' + rbEsc(l.lineDesc || '') + '">' +
-                        rbEsc(getDisplayNumber(x.line)) + '<small>was #' + x.from + '</small></div>';
+                        rbEsc(getDisplayNumber(x.line)) + '<small>was ' + rbEsc(rbNameAt(inf.prefix, x.from)) + '</small></div>';
                 }).join('') + '</div>' +
                     '<div class="rb-foot">Every other open ' + inf.type + ' line was already open to ' + rbEsc(inf.next.name) + ' before.</div>';
             } else {
