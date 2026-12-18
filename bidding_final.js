@@ -14,7 +14,8 @@
     let confirmations = {};
     let bidHistory = {};        // Stores history arrays for each person: { "g1-1": [{line: "42", timestamp: "..."}, ...], ... }
     let rollbackStack = [];     // Stores rollback snapshots for multi-level undo
-    let rebidClock = {};        // rebid box clock, started by the admin: { g1|g2: { key, start } }
+    let pickTimes = {};         // key -> when that person's current line was entered (shared; shown in the rebid History)
+    let pickSeen = {};          // assignments as last loaded/saved, to spot new picks
     let showBidHistory = false; // Toggle for showing Prev column
     let liveMode = false;       // Live mode for bid day - faster refresh
     let liveRefreshInterval = null;
@@ -509,7 +510,8 @@
 		confirmations = data.confirmations || {};
                 bidHistory = data.bidHistory || {};
                 rollbackStack = data.rollbackStack || [];
-                rebidClock = data.rebidClock || {};
+                pickTimes = data.pickTimes || {};
+                pickSeen = Object.assign({}, assignments);
                 
                 // Backup to localStorage
                 saveHistoryToLocal();
@@ -649,6 +651,7 @@
             : '/bid.json';
 
         setSyncStatus('syncing', 'Saving...');
+        stampPickTimes();
         try {
             await fetch(`${FIREBASE_URL}${dataPath}`, {
                 method: 'PUT',
@@ -658,7 +661,7 @@
                     confirmations: confirmations,
                     bidHistory: bidHistory,
                     rollbackStack: rollbackStack,
-                    rebidClock: rebidClock,
+                    pickTimes: pickTimes,
                     lastUpdated: new Date().toISOString()
                 })
             });
@@ -669,6 +672,16 @@
             console.error('Failed to save to cloud:', err);
             setSyncStatus('error', 'Save failed');
         }
+    }
+
+    // Note when every new or changed pick was entered (shown in the rebid History)
+    function stampPickTimes() {
+        var now = new Date().toISOString();
+        Object.keys(assignments).forEach(function (k) {
+            if (assignments[k] && pickSeen[k] !== assignments[k]) pickTimes[k] = now;
+        });
+        Object.keys(pickTimes).forEach(function (k) { if (!assignments[k]) delete pickTimes[k]; });
+        pickSeen = Object.assign({}, assignments);
     }
 
     function setSyncStatus(status, text) {
@@ -1014,9 +1027,7 @@
         });
         lines.sort(function (a, b) { return (parseInt(getDisplayNumber(a.line), 10) || 0) - (parseInt(getDisplayNumber(b.line), 10) || 0); });
         // The clock runs only after the admin starts it for this exact person
-        var c = rebidClock && rebidClock[prefix];
-        var clockFrom = (c && c.key === prefix + '-' + next.nbr && !isNaN(Date.parse(c.start))) ? Date.parse(c.start) : null;
-        return { prefix: prefix, type: prefix === 'g1' ? 'SSOM' : 'SOM', next: next, lines: lines, startNbr: startNbr, when: firstTime, orig: orig, clockFrom: clockFrom };
+        return { prefix: prefix, type: prefix === 'g1' ? 'SSOM' : 'SOM', next: next, lines: lines, startNbr: startNbr, when: firstTime, orig: orig };
     }
 
     function rebidBoxCss() {
@@ -1061,11 +1072,8 @@
             '#rebidBox .rb-h-keep a{color:#6b7280;font-weight:normal;}' +
             '#rebidBox .rb-h-split td{color:#f0a500;font-weight:bold;text-align:center;border-top:1px solid #f0a500;border-bottom:1px solid #f0a500;padding:3px;}' +
             '#rebidBox .rb-h-had{max-width:86px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#ddd;}' +
-            '#rebidBox.rb-wide{width:420px;}' +
-            '#rebidBox .rb-clock{font-size:12px;color:#ccc;margin:-2px 0 7px;}' +
-            '#rebidBox .rb-clock b{font-family:Consolas,monospace;font-size:15px;color:#f0a500;letter-spacing:.5px;}' +
-            '#rebidBox .rb-clock b.rb-pending{font-family:Arial,sans-serif;font-size:13px;color:#aaa;font-style:italic;letter-spacing:0;}' +
-            '#rebidBox .rb-clockbtn{margin-left:6px;background:#15803d;color:#fff;border:none;border-radius:4px;padding:2px 8px;font-size:11px;font-weight:bold;cursor:pointer;}' +
+            '#rebidBox.rb-wide{width:500px;}' +
+            '#rebidBox .rb-h-when{white-space:nowrap;color:#bbb;}' +
             '#rebidBox .rb-foot{color:#888;font-size:11px;margin-top:6px;line-height:1.3;}';
         document.head.appendChild(st);
     }
@@ -1092,13 +1100,7 @@
             'These lines are open now but were <b>already taken</b> when the person up next bid before. Click a line to see it.</div>';
         infos.forEach(function (inf) {
             var who = '#' + inf.next.nbr + ' ' + rbEsc(inf.next.name);
-            html += '<div class="rb-sec" data-rb-group="' + inf.prefix + '"><div class="rb-next"><span class="rb-type">' + inf.type + '</span>Up next: <b>' + who + '</b></div>' +
-                '<div class="rb-clock">&#9201; On the clock ' +
-                (inf.clockFrom !== null
-                    ? '<b data-rb-clock="' + inf.clockFrom + '" title="Started ' + rbEsc(new Date(inf.clockFrom).toLocaleString()) + '">' + rbClockText(inf.clockFrom) + '</b>'
-                    : '<b class="rb-pending" title="The clock starts when the admin starts it, after sending the text">Pending</b>') +
-                (isAdmin ? ' <button type="button" class="rb-clockbtn" data-rb-start="' + inf.prefix + '">' + (inf.clockFrom !== null ? '&#8635; Restart' : '&#9654; Start clock') + '</button>' : '') +
-                '</div>';
+            html += '<div class="rb-sec" data-rb-group="' + inf.prefix + '"><div class="rb-next"><span class="rb-type">' + inf.type + '</span>Up next: <b>' + who + '</b></div>';
             if (inf.lines.length) {
                 html += '<div class="rb-lines">' + inf.lines.map(function (x) {
                     var l = byKey[x.line] || {};
@@ -1129,27 +1131,20 @@
         rbWire(box);
     }
 
-    function rbClockText(from) {
-        var sec = Math.max(0, Math.floor((Date.now() - from) / 1000));
-        var h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, x = sec % 60;
-        return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m + ':' + (x < 10 ? '0' : '') + x;
-    }
-    setInterval(function () {
-        var els = document.querySelectorAll('#rebidBox [data-rb-clock]');
-        for (var i = 0; i < els.length; i++) els[i].textContent = rbClockText(+els[i].getAttribute('data-rb-clock'));
-    }, 1000);
-
-    // Admin only: start (or restart) the clock for the person up next, after texting them
-    function rbStartClock(prefix) {
-        if (!isAdmin) return;
-        var inf = rebidInfoFor(prefix);
-        if (!inf) return;
-        var c = rebidClock[prefix];
-        if (c && c.key === prefix + '-' + inf.next.nbr &&
-            !confirm('Restart the clock for #' + inf.next.nbr + ' ' + inf.next.name + ' from 00:00:00?')) return;
-        rebidClock[prefix] = { key: prefix + '-' + inf.next.nbr, name: inf.next.name, start: new Date().toISOString() };
-        saveToCloud();
-        updateRebidBox();
+    // Short date/time a pick was entered, e.g. 12/18 3:42 PM
+    function rbWhen(iso) {
+        var t = Date.parse(iso);
+        if (isNaN(t)) return '';
+        // Always Eastern time, 24-hour: 12/18 15:42
+        try {
+            var parts = {};
+            new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+                .formatToParts(new Date(t)).forEach(function (p) { parts[p.type] = p.value; });
+            return parts.month + '/' + parts.day + ' ' + parts.hour + ':' + parts.minute;
+        } catch (e) {
+            var d = new Date(t);
+            return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+        }
     }
 
     function rbHistOn() { try { return localStorage.getItem('polish_bid_rebid_hist') === '1'; } catch (e) { return false; } }
@@ -1169,7 +1164,7 @@
         var rowsAbove = above.map(function (p) {
             var l = assignments[inf.prefix + '-' + p.nbr];
             return '<tr class="rb-h-keep"><td>' + p.nbr + '</td><td class="rb-h-name">' + rbEsc(p.name) + '</td><td>' + (l ? rbEsc(getDisplayNumber(l)) : '&mdash;') +
-                '</td><td>' + lineCell(l) + '</td><td></td><td>kept</td></tr>';
+                '</td><td>' + lineCell(l) + '</td><td></td><td></td><td>kept</td></tr>';
         }).join('');
         var changed = 0, same = 0, waiting = 0;
         var rows = keys.map(function (k) {
@@ -1183,14 +1178,14 @@
                 had = owner[now] !== undefined ? rbEsc(rbNameAt(inf.prefix, owner[now])) : '<i>open</i>';
             }
             return '<tr class="' + cls + '"><td>' + nbr + '</td><td class="rb-h-name">' + rbEsc(name) + '</td><td>' + rbEsc(getDisplayNumber(before)) +
-                '</td><td>' + lineCell(now) + '</td><td class="rb-h-had">' + had + '</td><td>' + st + '</td></tr>';
+                '</td><td>' + lineCell(now) + '</td><td class="rb-h-had">' + had + '</td><td class="rb-h-when">' + rbWhen(now ? pickTimes[k] : '') + '</td><td>' + st + '</td></tr>';
         }).join('');
         return '<div class="rb-hist"><div class="rb-h-title">' + inf.type + ' changes from the previous bid</div>' +
             '<div class="rb-h-sum">' + changed + ' changed &middot; ' + same + ' same &middot; ' + waiting + ' still to pick' +
             (above.length ? ' &middot; #1&ndash;' + (inf.startNbr - 1) + ' not in the rebid' : '') + '</div>' +
-            '<div class="rb-h-scroll"><table><thead><tr><th>#</th><th>Name</th><th>Before</th><th>Now</th><th title="Who had the new line in the previous bid">Was</th><th></th></tr></thead><tbody>' +
+            '<div class="rb-h-scroll"><table><thead><tr><th>#</th><th>Name</th><th>Before</th><th>Now</th><th title="Who had the new line in the previous bid">Was</th><th title="When the pick was entered (Eastern time, 24-hour)">Entered ET</th><th></th></tr></thead><tbody>' +
             rowsAbove +
-            (above.length ? '<tr class="rb-h-split"><td colspan="6">Rebid starts at #' + inf.startNbr + '</td></tr>' : '') +
+            (above.length ? '<tr class="rb-h-split"><td colspan="7">Rebid starts at #' + inf.startNbr + '</td></tr>' : '') +
             rows + '</tbody></table></div></div>';
     }
 
@@ -1228,11 +1223,6 @@
             e.stopPropagation();
             try { localStorage.setItem('polish_bid_rebid_hist', rbHistOn() ? '0' : '1'); localStorage.setItem('polish_bid_rebid_min', '0'); } catch (er) {}
             updateRebidBox();
-        };
-        var starts = box.querySelectorAll('[data-rb-start]');
-        for (var si = 0; si < starts.length; si++) starts[si].onclick = function (e) {
-            e.stopPropagation();
-            rbStartClock(this.getAttribute('data-rb-start'));
         };
         var lines = box.querySelectorAll('[data-rb-line]');
         for (var i = 0; i < lines.length; i++) lines[i].onclick = function (ev) { ev.preventDefault(); showCalendar(this.getAttribute('data-rb-line')); };
@@ -12011,7 +12001,8 @@ const ANNUAL_BID = ${JSON.stringify(setupData.linePatterns, null, 2)};
             confirmations = {};
             bidHistory = {};
             rollbackStack = [];
-            rebidClock = {};
+            pickTimes = {};
+            pickSeen = {};
             
             localStorage.removeItem('polish_bid_assignments_v4');
             localStorage.removeItem('polish_bid_history_backup');
