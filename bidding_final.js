@@ -1029,7 +1029,10 @@
             '#rebidBox.rb-min .rb-head{border-radius:7px;}' +
             '#rebidBox .rb-head span{flex:1;white-space:nowrap;}' +
             '#rebidBox .rb-head button{background:#1a1a2e;color:#f0a500;border:none;border-radius:4px;width:24px;height:22px;font-weight:bold;cursor:pointer;font-size:13px;line-height:1;}' +
-            '#rebidBox .rb-body{padding:9px 10px 10px;max-height:60vh;overflow:auto;}' +
+            '#rebidBox .rb-body{padding:9px 10px 10px;max-height:calc(100vh - 60px);overflow:auto;}' +
+            '#rebidBox .rb-h-scroll{max-height:42vh;overflow:auto;}' +
+            '#rebidBox.rb-two .rb-h-scroll{max-height:22vh;}' +
+            '#rebidBox .rb-hist thead th{position:sticky;top:0;background:#16213e;z-index:1;}' +
             '#rebidBox.rb-min .rb-body{display:none;}' +
             '#rebidBox .rb-intro{color:#bbb;line-height:1.35;margin-bottom:8px;}' +
             '#rebidBox .rb-sec{border-top:1px solid #333;padding-top:8px;margin-top:8px;}' +
@@ -1115,6 +1118,13 @@
         box.innerHTML = html;
         box.classList.toggle('rb-min', rbIsMin());
         box.classList.toggle('rb-wide', rbHistOn());
+        box.classList.toggle('rb-two', infos.length > 1);
+        var sc = box.querySelectorAll('.rb-h-scroll');
+        for (var q = 0; q < sc.length; q++) {   // keep each list where it was scrolled to
+            var g = sc[q].closest('[data-rb-group]').getAttribute('data-rb-group');
+            if (rbScrollPos[g]) sc[q].scrollTop = rbScrollPos[g];
+            sc[q].onscroll = function () { rbScrollPos[this.closest('[data-rb-group]').getAttribute('data-rb-group')] = this.scrollTop; };
+        }
         if (isNew) rbPlace(box); else rbClamp(box);
         rbWire(box);
     }
@@ -1178,11 +1188,13 @@
         return '<div class="rb-hist"><div class="rb-h-title">' + inf.type + ' changes from the previous bid</div>' +
             '<div class="rb-h-sum">' + changed + ' changed &middot; ' + same + ' same &middot; ' + waiting + ' still to pick' +
             (above.length ? ' &middot; #1&ndash;' + (inf.startNbr - 1) + ' not in the rebid' : '') + '</div>' +
-            '<table><tr><th>#</th><th>Name</th><th>Before</th><th>Now</th><th title="Who had the new line in the previous bid">Was</th><th></th></tr>' +
+            '<div class="rb-h-scroll"><table><thead><tr><th>#</th><th>Name</th><th>Before</th><th>Now</th><th title="Who had the new line in the previous bid">Was</th><th></th></tr></thead><tbody>' +
             rowsAbove +
             (above.length ? '<tr class="rb-h-split"><td colspan="6">Rebid starts at #' + inf.startNbr + '</td></tr>' : '') +
-            rows + '</table></div>';
+            rows + '</tbody></table></div></div>';
     }
+
+    var rbScrollPos = {};
 
     function rbIsMin() { try { return localStorage.getItem('polish_bid_rebid_min') === '1'; } catch (e) { return false; } }
 
