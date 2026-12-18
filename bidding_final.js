@@ -1054,6 +1054,11 @@
             '#rebidBox .rb-h-chg td:last-child{color:#f0a500;font-weight:bold;}' +
             '#rebidBox .rb-h-same td:last-child{color:#4ecca3;}' +
             '#rebidBox .rb-h-wait td{color:#888;}' +
+            '#rebidBox .rb-h-keep td{color:#6b7280;}' +
+            '#rebidBox .rb-h-keep a{color:#6b7280;font-weight:normal;}' +
+            '#rebidBox .rb-h-split td{color:#f0a500;font-weight:bold;text-align:center;border-top:1px solid #f0a500;border-bottom:1px solid #f0a500;padding:3px;}' +
+            '#rebidBox .rb-h-had{max-width:86px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#ddd;}' +
+            '#rebidBox.rb-wide{width:420px;}' +
             '#rebidBox .rb-clock{font-size:12px;color:#ccc;margin:-2px 0 7px;}' +
             '#rebidBox .rb-clock b{font-family:Consolas,monospace;font-size:15px;color:#f0a500;letter-spacing:.5px;}' +
             '#rebidBox .rb-clock b.rb-pending{font-family:Arial,sans-serif;font-size:13px;color:#aaa;font-style:italic;letter-spacing:0;}' +
@@ -1109,6 +1114,7 @@
         html += '</div>';
         box.innerHTML = html;
         box.classList.toggle('rb-min', rbIsMin());
+        box.classList.toggle('rb-wide', rbHistOn());
         if (isNew) rbPlace(box); else rbClamp(box);
         rbWire(box);
     }
@@ -1142,20 +1148,40 @@
     function rbHistoryHTML(inf) {
         var keys = Object.keys(inf.orig).filter(function (k) { return k.split('-')[0] === inf.prefix; })
             .sort(function (a, b) { return parseInt(a.split('-')[1], 10) - parseInt(b.split('-')[1], 10); });
+        // Who had each line in the previous bid (people in the rebid, plus everyone above who kept theirs)
+        var group = inf.prefix === 'g1' ? GROUP1 : GROUP2;
+        var owner = {};
+        group.forEach(function (p) { var k = inf.prefix + '-' + p.nbr; if (p.nbr < inf.startNbr && assignments[k]) owner[assignments[k]] = p.nbr; });
+        keys.forEach(function (k) { owner[inf.orig[k]] = parseInt(k.split('-')[1], 10); });
+        var lineCell = function (l) { return l ? '<a href="#" data-rb-line="' + rbEsc(l) + '">' + rbEsc(getDisplayNumber(l)) + '</a>' : '&mdash;'; };
+        // Not in the rebid: everyone above the starting spot keeps the line they had
+        var above = group.filter(function (p) { return p.nbr < inf.startNbr; }).sort(function (a, b) { return a.nbr - b.nbr; });
+        var rowsAbove = above.map(function (p) {
+            var l = assignments[inf.prefix + '-' + p.nbr];
+            return '<tr class="rb-h-keep"><td>' + p.nbr + '</td><td class="rb-h-name">' + rbEsc(p.name) + '</td><td>' + (l ? rbEsc(getDisplayNumber(l)) : '&mdash;') +
+                '</td><td>' + lineCell(l) + '</td><td></td><td>kept</td></tr>';
+        }).join('');
         var changed = 0, same = 0, waiting = 0;
         var rows = keys.map(function (k) {
             var nbr = parseInt(k.split('-')[1], 10), name = rbNameAt(inf.prefix, nbr);
-            var before = inf.orig[k], now = assignments[k], st, cls;
+            var before = inf.orig[k], now = assignments[k], st, cls, had = '';
             if (isVacantName(name)) { st = 'vacant'; cls = 'rb-h-wait'; }
             else if (!now) { st = nbr === inf.next.nbr ? 'up next' : 'not yet'; cls = 'rb-h-wait'; waiting++; }
             else if (now === before) { st = 'same'; cls = 'rb-h-same'; same++; }
-            else { st = 'changed'; cls = 'rb-h-chg'; changed++; }
+            else {
+                st = 'changed'; cls = 'rb-h-chg'; changed++;
+                had = owner[now] !== undefined ? rbEsc(rbNameAt(inf.prefix, owner[now])) : '<i>open</i>';
+            }
             return '<tr class="' + cls + '"><td>' + nbr + '</td><td class="rb-h-name">' + rbEsc(name) + '</td><td>' + rbEsc(getDisplayNumber(before)) +
-                '</td><td>' + (now ? '<a href="#" data-rb-line="' + rbEsc(now) + '">' + rbEsc(getDisplayNumber(now)) + '</a>' : '&mdash;') + '</td><td>' + st + '</td></tr>';
+                '</td><td>' + lineCell(now) + '</td><td class="rb-h-had">' + had + '</td><td>' + st + '</td></tr>';
         }).join('');
         return '<div class="rb-hist"><div class="rb-h-title">' + inf.type + ' changes from the previous bid</div>' +
-            '<div class="rb-h-sum">' + changed + ' changed &middot; ' + same + ' same &middot; ' + waiting + ' still to pick</div>' +
-            '<table><tr><th>#</th><th>Name</th><th>Before</th><th>Now</th><th></th></tr>' + rows + '</table></div>';
+            '<div class="rb-h-sum">' + changed + ' changed &middot; ' + same + ' same &middot; ' + waiting + ' still to pick' +
+            (above.length ? ' &middot; #1&ndash;' + (inf.startNbr - 1) + ' not in the rebid' : '') + '</div>' +
+            '<table><tr><th>#</th><th>Name</th><th>Before</th><th>Now</th><th title="Who had the new line in the previous bid">Was</th><th></th></tr>' +
+            rowsAbove +
+            (above.length ? '<tr class="rb-h-split"><td colspan="6">Rebid starts at #' + inf.startNbr + '</td></tr>' : '') +
+            rows + '</table></div>';
     }
 
     function rbIsMin() { try { return localStorage.getItem('polish_bid_rebid_min') === '1'; } catch (e) { return false; } }
