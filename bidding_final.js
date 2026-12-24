@@ -1224,7 +1224,27 @@
         });
         var lines = Object.keys(byLine).map(function (l) { return byLine[l]; })
             .sort(function (a, b) { return (parseInt(getDisplayNumber(a.line), 10) || 0) - (parseInt(getDisplayNumber(b.line), 10) || 0); });
-        return { prefix: prefix, type: rbType(prefix), next: next, lines: lines, rounds: rounds.map(function (r) { return r.label; }),
+        // Also open again: lines someone gave up in an earlier round (or in this rebid) that nobody has taken since,
+        // and that were already open to this person before. Their own old lines are left out.
+        var snaps = rounds.map(function (r) { return r.snap; }).concat([rbSnap(prefix)]);
+        var stepLabel = rounds.slice(1).map(function (r) { return r.label; }).concat(['Rebid ' + R.n]);
+        var taken = {}, mine = {}, isNew = {}, also = {};
+        Object.keys(assignments).forEach(function (k) { taken[assignments[k]] = true; });
+        lines.forEach(function (x) { isNew[x.line] = true; });
+        snaps.forEach(function (sn) { var e = rbFind(sn, next.name, next.nbr); if (e && e.line) mine[e.line] = true; });
+        for (var si = 0; si + 1 < snaps.length; si++) {
+            var nowLine = {};
+            Object.keys(snaps[si + 1]).forEach(function (k2) { var e2 = snaps[si + 1][k2]; if (e2 && e2.name && !isVacantName(e2.name)) nowLine[e2.name] = e2.line || ''; });
+            Object.keys(snaps[si]).forEach(function (k1) {
+                var e1 = snaps[si][k1];
+                if (!e1 || !e1.line || isVacantName(e1.name) || taken[e1.line] || isNew[e1.line] || mine[e1.line]) return;
+                var nl = nowLine[e1.name];
+                if (nl && nl !== e1.line) also[e1.line] = { line: e1.line, fromName: e1.name, round: 'gave up in ' + stepLabel[si] };
+            });
+        }
+        var alsoOpen = Object.keys(also).map(function (l) { return also[l]; })
+            .sort(function (a, b) { return (parseInt(getDisplayNumber(a.line), 10) || 0) - (parseInt(getDisplayNumber(b.line), 10) || 0); });
+        return { prefix: prefix, type: rbType(prefix), next: next, lines: lines, alsoOpen: alsoOpen, rounds: rounds.map(function (r) { return r.label; }),
             startNbr: startNbr, when: G.startedAt || R.startedAt, orig: orig, rebid: R, before: G.before };
     }
 
@@ -1273,6 +1293,14 @@
             '#rebidBox.rb-wide{width:420px;}' +
             '#rebidBox .rb-line small.rb-round{font-size:8px;opacity:.75;font-style:italic;}' +
             '#rebidBox .rb-admin{display:block;margin-top:4px;color:#fca5a5;font-size:11px;}' +
+            '#rebidBox .rb-also{margin-top:8px;border:1px dashed #475569;border-radius:6px;padding:6px 7px;}' +
+            '#rebidBox .rb-also-t{font-size:11px;font-weight:bold;color:#94a3b8;margin-bottom:4px;}' +
+            '#rebidBox .rb-also-t span{font-weight:normal;font-size:10px;}' +
+            '#rebidBox .rb-also-list{display:flex;flex-wrap:wrap;gap:4px 10px;}' +
+            '#rebidBox .rb-also-line{cursor:pointer;color:#cbd5e1;font-size:11px;}' +
+            '#rebidBox .rb-also-line b{display:inline-block;min-width:20px;text-align:center;background:#334155;color:#fff;border-radius:4px;padding:0 4px;margin-right:2px;}' +
+            '#rebidBox .rb-also-line i{color:#64748b;font-size:10px;}' +
+            '#rebidBox .rb-also-line:hover b{outline:1px solid #fff;}' +
             '#rebidBox .rb-sub{font-size:11px;font-weight:bold;color:#f0a500;margin:6px 0 4px;}' +
             '#rebidBox .rb-foot{color:#888;font-size:11px;margin-top:6px;line-height:1.3;}';
         document.head.appendChild(st);
@@ -1322,6 +1350,13 @@
                     (inf.rounds.length > 1 ? 'in every earlier round' : 'before') + '.</div>';
             } else {
                 html += '<div class="rb-none">No new lines for ' + nm + '. Every open ' + inf.type + ' line was already open to them ' + roundsTxt + '.</div>';
+            }
+            if (inf.alsoOpen && inf.alsoOpen.length) {
+                html += '<div class="rb-also"><div class="rb-also-t">Also open again <span>(given up by someone earlier, and already open to ' + nm + ' before)</span></div>' +
+                    '<div class="rb-also-list">' + inf.alsoOpen.map(function (x) {
+                        return '<span class="rb-also-line" data-rb-line="' + rbEsc(x.line) + '" title="' + rbEsc(x.fromName + ' ' + x.round) + '"><b>' + rbEsc(getDisplayNumber(x.line)) + '</b> ' +
+                            rbEsc(x.fromName) + ' <i>' + rbEsc(x.round) + '</i></span>';
+                    }).join('') + '</div></div>';
             }
             if (rbHistOn()) html += rbHistoryHTML(inf);
             html += '</div>';
