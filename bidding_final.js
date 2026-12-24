@@ -508,6 +508,7 @@
 		confirmations = data.confirmations || {};
                 bidHistory = data.bidHistory || {};
                 rollbackStack = data.rollbackStack || [];
+                await loadRebids();
                 
                 // Backup to localStorage
                 saveHistoryToLocal();
@@ -961,57 +962,246 @@
         renderAllLines();
         renderHolidaySubheaders();
         updateStats();
-        try { updateRebidBox(); } catch (e) { console.error('Rebid box:', e); }
+        try {
+            if (isAdmin && rebidsLoaded && (rbCheckFinished() || rebidsDirty)) { rebidsDirty = false; saveRebids(); }
+            updateRebidBox();
+            rbToolbarButton();
+        } catch (e) { console.error('Rebid box:', e); }
     }
 
     // ===========================================
-    // REBID HELPER: small box showing which open lines are NEW for the person up next
-    // (lines that were already taken when they bid before the most recent rollback)
+    // REBIDS: numbered rebids saved for good in Firebase (/bid{Y}/rebids.json)
+    // Each rebid keeps, per group, everyone's line (with names) when it started,
+    // and when it finished. The rebid box and the full history are built from this.
     // ===========================================
-    var REBID_WINDOW_MS = 3 * 24 * 3600 * 1000;   // rollbacks within 3 days of the newest count as one rebid
+    var REBID_WINDOW_MS = 3 * 24 * 3600 * 1000;   // only used to bring Rebid 1 over from the undo list
+    let rebidsData = {};        // { r1: { n, startedAt, groups: { g1|g2: { startNbr, startedAt, before, finishedAt, after } } }, r2: ... }
+    let rebidsLoaded = false;   // true once rebids.json has been read (so we never save over it blind)
+    let rebidsDirty = false;    // Rebid 1 was brought over from the undo list and still needs saving (admin)
 
+    function rbYear() { return (typeof BID_CONFIG !== 'undefined' && BID_CONFIG.getBidYear) ? BID_CONFIG.getBidYear() : new Date().getFullYear(); }
     function rbEsc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
     function isVacantName(name) { return /^\s*\(?\s*vacant\s*\)?\s*$/i.test(String(name || '')); }
+    function rbGroup(prefix) { return prefix === 'g1' ? GROUP1 : GROUP2; }
+    function rbType(prefix) { return prefix === 'g1' ? 'SSOM' : 'SOM'; }
 
     function rbNameAt(prefix, nbr) {
-        var group = prefix === 'g1' ? GROUP1 : GROUP2;
-        var p = group.find(function (x) { return x.nbr === nbr; });
+        var p = rbGroup(prefix).find(function (x) { return x.nbr === nbr; });
         return p && p.name ? p.name : '#' + nbr;
     }
 
-    function rebidInfoFor(prefix) {
-        var group = prefix === 'g1' ? GROUP1 : GROUP2;
+    function rebidsPath() {
+        return (typeof BidYearIntegration !== 'undefined') ? BidYearIntegration.getFirebaseDataPath('rebids') : '/bid/rebids.json';
+    }
+
+    async function loadRebids() {
+        try {
+            var r = await fetch(FIREBASE_URL + rebidsPath());
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            rebidsData = (await r.json()) || {};
+            rebidsLoaded = true;
+        } catch (e) {
+            console.error('Rebids: could not load', e);
+        }
+        rbMigrateRebid1();
+    }
+
+    async function saveRebids() {
+        if (!isAdmin || !rebidsLoaded) return false;
+        try {
+            var r = await fetch(FIREBASE_URL + rebidsPath(), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(rebidsData) });
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return true;
+        } catch (e) {
+            console.error('Rebids: could not save', e);
+            alert('Could not save the rebid history to Firebase (' + e.message + ').\n\nYour bid is fine. Try Refresh, then do it again.');
+            return false;
+        }
+    }
+
+    // Rebids oldest first
+    function rbList() {
+        return Object.keys(rebidsData || {}).map(function (k) { return rebidsData[k]; })
+            .filter(function (r) { return r && r.n && r.groups; })
+            .sort(function (a, b) { return a.n - b.n; });
+    }
+    function rbLatest() { var l = rbList(); return l.length ? l[l.length - 1] : null; }
+
+    // Everyone in a group right now, with names: { n12: { name, line } }
+    function rbSnap(prefix) {
+        var out = {};
+        rbGroup(prefix).forEach(function (p) { out['n' + p.nbr] = { name: p.name || '', line: assignments[prefix + '-' + p.nbr] || '' }; });
+        return out;
+    }
+    function rbSnapNbr(k) { return parseInt(String(k).slice(1), 10); }
+
+    // Find a person's entry in a snapshot: by name first (survives a seniority reshuffle), then by number
+    function rbFind(snap, name, nbr) {
+        if (!snap) return null;
+        if (name && !isVacantName(name)) {
+            for (var k in snap) if (snap[k] && snap[k].name === name) return { nbr: rbSnapNbr(k), name: snap[k].name, line: snap[k].line || '' };
+        }
+        var e = snap['n' + nbr];
+        return e ? { nbr: nbr, name: e.name, line: e.line || '' } : null;
+    }
+
+    function rbNextUp(prefix, startNbr) {
+        var people = rbGroup(prefix).filter(function (p) { return p.nbr >= startNbr; }).sort(function (a, b) { return a.nbr - b.nbr; });
+        for (var i = 0; i < people.length; i++) {
+            if (!assignments[prefix + '-' + people[i].nbr] && !isVacantName(people[i].name)) return people[i];
+        }
+        return null;
+    }
+
+    // One time: bring Rebid 1 over from the undo list (rollbacks within 3 days of the newest one)
+    function rbMigrateRebid1() {
+        if (rbList().length) return;
         var stack = Array.isArray(rollbackStack) ? rollbackStack : (rollbackStack ? Object.values(rollbackStack) : []);
         var snaps = stack.filter(function (s) {
-            return s && s.type !== 'restore' && typeof s.triggerKey === 'string' && s.triggerKey.split('-')[0] === prefix && !isNaN(Date.parse(s.timestamp));
+            return s && s.type !== 'restore' && typeof s.triggerKey === 'string' && !isNaN(Date.parse(s.timestamp));
         });
-        if (!snaps.length) return null;
+        if (!snaps.length) return;
         var t0 = Math.max.apply(null, snaps.map(function (s) { return Date.parse(s.timestamp); }));
-        var used = snaps.filter(function (s) { var t = Date.parse(s.timestamp); return t <= t0 && t0 - t <= REBID_WINDOW_MS; })
-            .sort(function (a, b) { return Date.parse(a.timestamp) - Date.parse(b.timestamp); });   // oldest first
-        var orig = {}, startNbr = Infinity, firstTime = used[0].timestamp;
-        used.forEach(function (s) {
-            var n = parseInt(s.triggerKey.split('-')[1], 10);
-            if (n < startNbr) startNbr = n;
-            var sa = s.savedAssignments || {};
-            Object.keys(sa).forEach(function (k) { if (orig[k] === undefined) orig[k] = sa[k]; });   // oldest = the line from before the rebid
+        var used = snaps.filter(function (s) { return t0 - Date.parse(s.timestamp) <= REBID_WINDOW_MS; })
+            .sort(function (a, b) { return Date.parse(a.timestamp) - Date.parse(b.timestamp); });
+        var r1 = { n: 1, startedAt: used[0].timestamp, fromUndoList: true, groups: {} };
+        ['g1', 'g2'].forEach(function (prefix) {
+            var mine = used.filter(function (s) { return s.triggerKey.split('-')[0] === prefix; });
+            if (!mine.length) return;
+            var startNbr = Infinity, orig = {};
+            mine.forEach(function (s) {
+                var n = parseInt(s.triggerKey.split('-')[1], 10);
+                if (n < startNbr) startNbr = n;
+                var sa = s.savedAssignments || {};
+                Object.keys(sa).forEach(function (k) { if (orig[k] === undefined) orig[k] = sa[k]; });
+            });
+            var before = {};
+            rbGroup(prefix).forEach(function (p) {
+                var k = prefix + '-' + p.nbr;
+                before['n' + p.nbr] = { name: p.name || '', line: (p.nbr < startNbr ? assignments[k] : orig[k]) || '' };
+            });
+            r1.groups[prefix] = { startNbr: startNbr, startedAt: mine[0].timestamp, before: before };
         });
-        var people = group.filter(function (p) { return p.nbr >= startNbr; }).sort(function (a, b) { return a.nbr - b.nbr; });
-        var next = null;
-        for (var i = 0; i < people.length; i++) {
-            if (!assignments[prefix + '-' + people[i].nbr] && !isVacantName(people[i].name)) { next = people[i]; break; }
+        rebidsData = { r1: r1 };
+        rbCheckFinished();
+        rebidsDirty = true;
+    }
+
+    // Mark groups finished when everyone from the starting spot down has a line (admin saves it)
+    function rbCheckFinished() {
+        var changed = false;
+        rbList().forEach(function (r) {
+            Object.keys(r.groups).forEach(function (prefix) {
+                var g = r.groups[prefix];
+                if (g.finishedAt || r !== rbLatest()) return;
+                if (!rbNextUp(prefix, g.startNbr)) { g.finishedAt = new Date().toISOString(); g.after = rbSnap(prefix); changed = true; }
+            });
+        });
+        return changed;
+    }
+
+    // Called by the rollback (×) once the admin says what kind of rollback it is.
+    // mode: 'new' = start the next rebid, 'part' = part of the latest rebid, 'fix' = just a correction
+    function rbRecordRollback(prefix, nbr, mode) {
+        if (mode === 'fix') return null;
+        var now = new Date().toISOString();
+        var latest = rbLatest();
+        if (mode === 'new' || !latest) {
+            if (latest) Object.keys(latest.groups).forEach(function (p) {   // close the last one
+                var g = latest.groups[p];
+                if (!g.finishedAt) { g.finishedAt = now; g.after = rbSnap(p); }
+            });
+            var n = latest ? latest.n + 1 : 1;
+            rebidsData['r' + n] = { n: n, startedAt: now, groups: {} };
+            latest = rebidsData['r' + n];
         }
-        if (!next) return null;   // everyone in this group has rebid
+        var g = latest.groups[prefix];
+        if (!g) latest.groups[prefix] = { startNbr: nbr, startedAt: now, before: rbSnap(prefix) };
+        else {
+            if (nbr < g.startNbr) g.startNbr = nbr;
+            delete g.finishedAt; delete g.after;   // open again
+        }
+        return latest;
+    }
+
+    // Backup file of the rebid history + the bid, downloaded when a rebid starts
+    function rbDownloadBackup(n) {
+        try {
+            var stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+            var blob = new Blob([JSON.stringify({ bidYear: rbYear(), savedAt: new Date().toISOString(), rebids: rebidsData,
+                assignments: assignments, confirmations: confirmations, bidHistory: bidHistory, seniority: { GROUP1: GROUP1, GROUP2: GROUP2 } }, null, 1)], { type: 'application/json' });
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'rebid' + n + '_backup_' + rbYear() + '_' + stamp + '.json';
+            document.body.appendChild(a); a.click();
+            setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+        } catch (e) { console.error('Rebid backup', e); }
+    }
+
+    // Admin: "what kind of rollback is this?" Calls done(mode) or nothing on Cancel
+    function rbAskRollbackKind(prefix, nbr, personName, done) {
+        var latest = rbLatest(), old = document.getElementById('rbKindOverlay');
+        if (old) old.remove();
+        var ov = document.createElement('div');
+        ov.id = 'rbKindOverlay';
+        ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:10001;display:flex;align-items:center;justify-content:center;';
+        var btn = 'display:block;width:100%;text-align:left;padding:10px 12px;margin-top:8px;border:none;border-radius:6px;cursor:pointer;font-size:14px;color:#fff;';
+        var inLatest = latest && latest.groups[prefix];
+        var opts = '';
+        if (latest) opts += '<button data-k="part" style="' + btn + 'background:#b45309;"><b>Part of Rebid ' + latest.n + '</b><br><span style="font-size:11px;">' +
+            (inLatest ? 'Adds to Rebid ' + latest.n + (latest.groups[prefix].finishedAt ? ' (opens it again)' : '') : 'Adds ' + rbType(prefix) + ' to Rebid ' + latest.n) + '</span></button>';
+        opts += '<button data-k="new" style="' + btn + 'background:#15803d;"><b>Start Rebid ' + (latest ? latest.n + 1 : 1) + '</b><br><span style="font-size:11px;">Saves everyone' + String.fromCharCode(39) + 's current line as the starting point' +
+            (latest ? ' and closes Rebid ' + latest.n : '') + '. A backup file downloads.</span></button>';
+        opts += '<button data-k="fix" style="' + btn + 'background:#475569;"><b>Just a correction</b><br><span style="font-size:11px;">Not a rebid. The rebid history is not changed.</span></button>';
+        ov.innerHTML = '<div style="background:#1a1a2e;color:#eee;border:2px solid #f0a500;border-radius:10px;padding:18px 20px;width:360px;max-width:92vw;font-family:Arial,sans-serif;">' +
+            '<h3 style="margin:0 0 4px;color:#f0a500;">&#128260; Rollback from #' + nbr + ' ' + rbEsc(personName) + '</h3>' +
+            '<div style="font-size:12px;color:#bbb;">' + rbType(prefix) + ' &middot; What is this rollback for?</div>' + opts +
+            '<button data-k="" style="' + btn + 'background:transparent;color:#aaa;text-align:center;">Cancel</button></div>';
+        document.body.appendChild(ov);
+        ov.addEventListener('click', function (e) {
+            var b = e.target.closest('button');
+            if (!b && e.target !== ov) return;
+            var k = b ? b.getAttribute('data-k') : '';
+            ov.remove();
+            if (k) done(k);
+        });
+    }
+
+    // Lines that are open now but were taken by people above `person` in a snapshot
+    function rbNewLinesSince(snap, prefix, person, onlyFrom) {
+        var me = rbFind(snap, person.name, person.nbr);
+        if (!me) return null;
         var taken = {};
         Object.keys(assignments).forEach(function (k) { taken[assignments[k]] = true; });
-        var lines = [];
-        Object.keys(orig).forEach(function (k) {
-            var n = parseInt(k.split('-')[1], 10);
-            if (k.split('-')[0] === prefix && n < next.nbr && orig[k] && !taken[orig[k]]) lines.push({ line: orig[k], from: n });
+        var out = [];
+        Object.keys(snap).forEach(function (k) {
+            var e = snap[k], n = rbSnapNbr(k);
+            if (!e || !e.line || n >= me.nbr || (onlyFrom && n < onlyFrom) || taken[e.line]) return;
+            out.push({ line: e.line, fromName: e.name || '#' + n });
         });
-        lines.sort(function (a, b) { return (parseInt(getDisplayNumber(a.line), 10) || 0) - (parseInt(getDisplayNumber(b.line), 10) || 0); });
-        // The clock runs only after the admin starts it for this exact person
-        return { prefix: prefix, type: prefix === 'g1' ? 'SSOM' : 'SOM', next: next, lines: lines, startNbr: startNbr, when: firstTime, orig: orig };
+        out.sort(function (a, b) { return (parseInt(getDisplayNumber(a.line), 10) || 0) - (parseInt(getDisplayNumber(b.line), 10) || 0); });
+        return out;
+    }
+
+    function rebidInfoFor(prefix) {
+        var R = rbLatest();
+        if (!R || !R.groups[prefix]) return null;
+        var G = R.groups[prefix], startNbr = G.startNbr;
+        var next = rbNextUp(prefix, startNbr);
+        if (!next) return null;   // everyone in this group has rebid
+        var orig = {};
+        Object.keys(G.before || {}).forEach(function (k) {
+            var n = rbSnapNbr(k), e = G.before[k];
+            if (n >= startNbr && e && e.line) orig[prefix + '-' + n] = e.line;
+        });
+        var lines = rbNewLinesSince(G.before, prefix, next, startNbr) || [];
+        // Also against the original bid (the first rebid's starting point), when that is a different round
+        var first = rbList().find(function (r) { return r.groups[prefix]; });
+        var linesOrig = null;
+        if (first && first !== R) linesOrig = rbNewLinesSince(first.groups[prefix].before, prefix, next, 0);
+        var sameAsOrig = linesOrig && linesOrig.map(function (x) { return x.line; }).join() === lines.map(function (x) { return x.line; }).join();
+        return { prefix: prefix, type: rbType(prefix), next: next, lines: lines, linesOrig: linesOrig, sameAsOrig: sameAsOrig,
+            startNbr: startNbr, when: G.startedAt || R.startedAt, orig: orig, rebid: R, before: G.before };
     }
 
     function rebidBoxCss() {
@@ -1057,6 +1247,7 @@
             '#rebidBox .rb-h-split td{color:#f0a500;font-weight:bold;text-align:center;border-top:1px solid #f0a500;border-bottom:1px solid #f0a500;padding:3px;}' +
             '#rebidBox .rb-h-had{max-width:86px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#ddd;}' +
             '#rebidBox.rb-wide{width:420px;}' +
+            '#rebidBox .rb-sub{font-size:11px;font-weight:bold;color:#f0a500;margin:6px 0 4px;}' +
             '#rebidBox .rb-foot{color:#888;font-size:11px;margin-top:6px;line-height:1.3;}';
         document.head.appendChild(st);
     }
@@ -1076,25 +1267,37 @@
         var byKey = {};
         ANNUAL_BID.forEach(function (l) { byKey[l.lineNbr] = l; });
         var started = new Date(infos.map(function (i) { return i.when; }).sort()[0]);
+        var rn = infos[0].rebid.n;
+        var chips = function (inf, list) {
+            return '<div class="rb-lines">' + list.map(function (x) {
+                var l = byKey[x.line] || {};
+                var bg = l.lineColorCode !== undefined ? getColorForCode(l.lineColorCode) : '#16213e';
+                var fg = l.lineColorCode !== undefined && !needsLightText(l.lineColorCode) ? '#000' : '#fff';
+                return '<div class="rb-line" data-rb-line="' + rbEsc(x.line) + '" style="background:' + bg + ';color:' + fg + ';" title="' + rbEsc(l.lineDesc || '') + '">' +
+                    rbEsc(getDisplayNumber(x.line)) + '<small>was ' + rbEsc(x.fromName) + '</small></div>';
+            }).join('') + '</div>';
+        };
         var html = '<div class="rb-head" id="rebidBoxHead"><span>&#128260; Rebid: newly open lines</span>' +
             '<button type="button" id="rebidBoxHist" class="rb-histbtn' + (rbHistOn() ? ' on' : '') + '" title="Show what changed from the previous bid">&#128220; History</button>' +
             '<button type="button" id="rebidBoxMin" title="Shrink or open this box">' + (rbIsMin() ? '+' : '&ndash;') + '</button></div>' +
-            '<div class="rb-body"><div class="rb-intro">A partial rebid started ' + started.toLocaleDateString() + '. ' +
-            'These lines are open now but were <b>already taken</b> when the person up next bid before. Click a line to see it.</div>';
+            '<div class="rb-body"><div class="rb-intro"><b>Rebid ' + rn + '</b> started ' + started.toLocaleDateString() + '. ' +
+            'These lines are open now but were <b>already taken</b> when the person up next bid before. Click a line to see it. ' +
+            '<a href="#" id="rebidFullLink" style="color:#93c5fd;white-space:nowrap;">Full rebid history &#8599;</a></div>';
         infos.forEach(function (inf) {
             var who = '#' + inf.next.nbr + ' ' + rbEsc(inf.next.name);
             html += '<div class="rb-sec" data-rb-group="' + inf.prefix + '"><div class="rb-next"><span class="rb-type">' + inf.type + '</span>Up next: <b>' + who + '</b></div>';
-            if (inf.lines.length) {
-                html += '<div class="rb-lines">' + inf.lines.map(function (x) {
-                    var l = byKey[x.line] || {};
-                    var bg = l.lineColorCode !== undefined ? getColorForCode(l.lineColorCode) : '#16213e';
-                    var fg = l.lineColorCode !== undefined && !needsLightText(l.lineColorCode) ? '#000' : '#fff';
-                    return '<div class="rb-line" data-rb-line="' + rbEsc(x.line) + '" style="background:' + bg + ';color:' + fg + ';" title="' + rbEsc(l.lineDesc || '') + '">' +
-                        rbEsc(getDisplayNumber(x.line)) + '<small>was ' + rbEsc(rbNameAt(inf.prefix, x.from)) + '</small></div>';
-                }).join('') + '</div>' +
-                    '<div class="rb-foot">Every other open ' + inf.type + ' line was already open to ' + rbEsc(inf.next.name) + ' before.</div>';
+            var nm = rbEsc(inf.next.name);
+            var none = function (since) { return '<div class="rb-none">No new lines for ' + nm + ' since ' + since + '.</div>'; };
+            if (inf.linesOrig && !inf.sameAsOrig) {
+                html += '<div class="rb-sub">New since Rebid ' + (rn - 1) + '</div>' + (inf.lines.length ? chips(inf, inf.lines) : none('Rebid ' + (rn - 1))) +
+                    '<div class="rb-sub">New since the original bid</div>' + (inf.linesOrig.length ? chips(inf, inf.linesOrig) : none('the original bid')) +
+                    '<div class="rb-foot">Every other open ' + inf.type + ' line was already open to ' + nm + ' before.</div>';
+            } else if (inf.lines.length) {
+                html += chips(inf, inf.lines) +
+                    '<div class="rb-foot">Every other open ' + inf.type + ' line was already open to ' + nm + ' before' + (inf.linesOrig ? ', in Rebid ' + (rn - 1) + ' and in the original bid' : '') + '.</div>';
             } else {
-                html += '<div class="rb-none">No new lines for ' + rbEsc(inf.next.name) + '. The open ' + inf.type + ' lines are the same ones that were open to them in the original bid.</div>';
+                html += '<div class="rb-none">No new lines for ' + nm + '. The open ' + inf.type + ' lines are the same ones that were open to them ' +
+                    (inf.linesOrig ? 'in Rebid ' + (rn - 1) + ' and in the original bid' : 'in the original bid') + '.</div>';
             }
             if (rbHistOn()) html += rbHistoryHTML(inf);
             html += '</div>';
@@ -1123,8 +1326,7 @@
         // Who had each line in the previous bid (people in the rebid, plus everyone above who kept theirs)
         var group = inf.prefix === 'g1' ? GROUP1 : GROUP2;
         var owner = {};
-        group.forEach(function (p) { var k = inf.prefix + '-' + p.nbr; if (p.nbr < inf.startNbr && assignments[k]) owner[assignments[k]] = p.nbr; });
-        keys.forEach(function (k) { owner[inf.orig[k]] = parseInt(k.split('-')[1], 10); });
+        Object.keys(inf.before || {}).forEach(function (k) { var e = inf.before[k]; if (e && e.line) owner[e.line] = e.name || '#' + rbSnapNbr(k); });
         var lineCell = function (l) { return l ? '<a href="#" data-rb-line="' + rbEsc(l) + '">' + rbEsc(getDisplayNumber(l)) + '</a>' : '&mdash;'; };
         // Not in the rebid: everyone above the starting spot keeps the line they had
         var above = group.filter(function (p) { return p.nbr < inf.startNbr; }).sort(function (a, b) { return a.nbr - b.nbr; });
@@ -1142,17 +1344,17 @@
             else if (now === before) { st = 'same'; cls = 'rb-h-same'; same++; }
             else {
                 st = 'changed'; cls = 'rb-h-chg'; changed++;
-                had = owner[now] !== undefined ? rbEsc(rbNameAt(inf.prefix, owner[now])) : '<i>open</i>';
+                had = owner[now] !== undefined ? rbEsc(owner[now]) : '<i>open</i>';
             }
             return '<tr class="' + cls + '"><td>' + nbr + '</td><td class="rb-h-name">' + rbEsc(name) + '</td><td>' + rbEsc(getDisplayNumber(before)) +
                 '</td><td>' + lineCell(now) + '</td><td class="rb-h-had">' + had + '</td><td>' + st + '</td></tr>';
         }).join('');
-        return '<div class="rb-hist"><div class="rb-h-title">' + inf.type + ' changes from the previous bid</div>' +
+        return '<div class="rb-hist"><div class="rb-h-title">' + inf.type + ' changes in Rebid ' + inf.rebid.n + '</div>' +
             '<div class="rb-h-sum">' + changed + ' changed &middot; ' + same + ' same &middot; ' + waiting + ' still to pick' +
             (above.length ? ' &middot; #1&ndash;' + (inf.startNbr - 1) + ' not in the rebid' : '') + '</div>' +
-            '<div class="rb-h-scroll"><table><thead><tr><th>#</th><th>Name</th><th>Before</th><th>Now</th><th title="Who had the new line in the previous bid">Was</th><th></th></tr></thead><tbody>' +
+            '<div class="rb-h-scroll"><table><thead><tr><th>#</th><th>Name</th><th title="Line when Rebid ' + inf.rebid.n + ' started">Before</th><th>Now</th><th title="Who had the new line when Rebid ' + inf.rebid.n + ' started">Was</th><th></th></tr></thead><tbody>' +
             rowsAbove +
-            (above.length ? '<tr class="rb-h-split"><td colspan="6">Rebid starts at #' + inf.startNbr + '</td></tr>' : '') +
+            (above.length ? '<tr class="rb-h-split"><td colspan="6">Rebid ' + inf.rebid.n + ' starts at #' + inf.startNbr + '</td></tr>' : '') +
             rows + '</tbody></table></div></div>';
     }
 
@@ -1191,6 +1393,8 @@
             try { localStorage.setItem('polish_bid_rebid_hist', rbHistOn() ? '0' : '1'); localStorage.setItem('polish_bid_rebid_min', '0'); } catch (er) {}
             updateRebidBox();
         };
+        var fl = box.querySelector('#rebidFullLink');
+        if (fl) fl.onclick = function (e) { e.preventDefault(); openRebidFullHistory(); };
         var lines = box.querySelectorAll('[data-rb-line]');
         for (var i = 0; i < lines.length; i++) lines[i].onclick = function (ev) { ev.preventDefault(); showCalendar(this.getAttribute('data-rb-line')); };
         var head = box.querySelector('#rebidBoxHead');
@@ -1210,6 +1414,135 @@
         };
     }
     window.addEventListener('resize', function () { var b = document.getElementById('rebidBox'); if (b) rbPlace(b); });
+
+    // Full history of every rebid, in a new tab: one column per rebid
+    function rbHistoryColumns(prefix) {
+        var rs = rbList().filter(function (r) { return r.groups[prefix]; });
+        if (!rs.length) return null;
+        var latest = rbLatest();
+        var cols = [{ label: 'Original bid', sub: '', snap: rs[0].groups[prefix].before, live: false }];
+        rs.forEach(function (r, i) {
+            var g = r.groups[prefix], live = !g.finishedAt && r === latest;
+            var snap = g.finishedAt ? g.after : (live ? rbSnap(prefix) : (rs[i + 1] ? rs[i + 1].groups[prefix].before : rbSnap(prefix)));
+            cols.push({ label: live ? 'Rebid ' + r.n + ' (now)' : 'After Rebid ' + r.n,
+                sub: 'from #' + g.startNbr + ' &middot; ' + new Date(g.startedAt || r.startedAt).toLocaleDateString() +
+                    (g.finishedAt ? ' &ndash; ' + new Date(g.finishedAt).toLocaleDateString() : ' &middot; in progress'),
+                snap: snap, live: live, rebid: r, startNbr: g.startNbr });
+        });
+        return cols;
+    }
+
+    function rbHistoryRows(prefix, cols) {
+        var rows = [], seen = {};
+        rbGroup(prefix).slice().sort(function (a, b) { return a.nbr - b.nbr; }).forEach(function (p) {
+            rows.push({ nbr: p.nbr, name: p.name, cells: cols.map(function (c) { return rbFind(c.snap, p.name, p.nbr); }), gone: false });
+            seen[p.name] = true;
+        });
+        // People in an earlier snapshot who are no longer on the seniority list (retired, moved)
+        cols.forEach(function (c) {
+            Object.keys(c.snap || {}).forEach(function (k) {
+                var e = c.snap[k];
+                if (!e || !e.name || isVacantName(e.name) || seen[e.name]) return;
+                seen[e.name] = true;
+                rows.push({ nbr: rbSnapNbr(k), name: e.name, cells: cols.map(function (cc) { return rbFind(cc.snap, e.name, -1); }), gone: true });
+            });
+        });
+        return rows;
+    }
+
+    function rbLineStyle(line) {
+        var l = (ANNUAL_BID || []).find(function (x) { return x.lineNbr === line; });
+        if (!l || l.lineColorCode === undefined) return '';
+        return 'background:' + getColorForCode(l.lineColorCode) + ';color:' + (needsLightText(l.lineColorCode) ? '#fff' : '#000') + ';';
+    }
+
+    function buildRebidHistoryHTML() {
+        var csv = [], body = '';
+        var qq = function (v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+        ['g1', 'g2'].forEach(function (prefix) {
+            var cols = rbHistoryColumns(prefix);
+            if (!cols) return;
+            var rows = rbHistoryRows(prefix, cols), type = rbType(prefix);
+            csv.push([type].join(','));
+            csv.push(['#', 'Name'].concat(cols.map(function (c) { return c.label; })).map(qq).join(','));
+            var head = '<tr><th>#</th><th>Name</th>' + cols.map(function (c) { return '<th>' + rbEsc(c.label) + (c.sub ? '<div class="sub">' + c.sub + '</div>' : '') + '</th>'; }).join('') + '</tr>';
+            var changes = cols.map(function () { return 0; });
+            var trs = rows.map(function (row) {
+                csv.push([row.gone ? '' : row.nbr, row.name + (row.gone ? ' (no longer on the list)' : '')].concat(row.cells.map(function (e) { return e && e.line ? getDisplayNumber(e.line) : ''; })).map(qq).join(','));
+                var tds = row.cells.map(function (e, ci) {
+                    var line = e && e.line, prev = ci > 0 ? (row.cells[ci - 1] && row.cells[ci - 1].line) : null;
+                    var col = cols[ci], cls = '', note = '';
+                    if (ci > 0 && line && line !== prev) {
+                        cls = 'chg'; changes[ci]++;
+                        var had = Object.keys(cols[ci - 1].snap || {}).map(function (k) { return cols[ci - 1].snap[k]; }).find(function (x) { return x && x.line === line && x.name !== row.name; });
+                        note = '<div class="was">was ' + (had ? rbEsc(had.name) : 'open') + '</div>';
+                    } else if (ci > 0 && !line && prev) { cls = 'gap'; }
+                    if (col.live && !line && !row.gone && !isVacantName(row.name) && row.nbr >= col.startNbr) {
+                        var nx = rbNextUp(prefix, col.startNbr);
+                        note = '<div class="was">' + (nx && nx.nbr === row.nbr ? 'up next' : 'not yet') + '</div>';
+                    }
+                    return '<td class="' + cls + '">' + (line ? '<span class="ln" style="' + rbLineStyle(line) + '">' + rbEsc(getDisplayNumber(line)) + '</span>' : '&mdash;') + note + '</td>';
+                }).join('');
+                return '<tr class="' + (row.gone ? 'gone' : '') + '"><td>' + (row.gone ? '' : row.nbr) + '</td><td class="nm">' + rbEsc(row.name) + (row.gone ? ' <i>(no longer on the list)</i>' : '') + '</td>' + tds + '</tr>';
+            }).join('');
+            var sum = '<tr class="sum"><td></td><td>Lines changed</td>' + changes.map(function (n, ci) { return '<td>' + (ci ? n : '') + '</td>'; }).join('') + '</tr>';
+            body += '<h2>' + type + '</h2><div class="wrap"><table><thead>' + head + '</thead><tbody>' + trs + sum + '</tbody></table></div>';
+            csv.push('');
+        });
+        var csvHref = 'data:text/csv;charset=utf-8,' + encodeURIComponent(String.fromCharCode(65279) + csv.join('\r\n'));
+        var title = rbYear() + '/' + (rbYear() + 1) + ' Rebid History';
+        return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + title + '</title><style>' +
+            'body{font-family:Arial,sans-serif;background:#0f172a;color:#e5e7eb;margin:0;padding:16px 20px;}' +
+            '.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px;}' +
+            '.bar h1{font-size:20px;margin:0 12px 0 0;color:#f0a500;}' +
+            '.bar button,.bar a{background:#334155;color:#fff;border:none;border-radius:6px;padding:7px 12px;font-size:13px;font-weight:bold;cursor:pointer;text-decoration:none;}' +
+            '.bar .back{background:#2563eb;}.bar .xl{background:#107c41;}' +
+            '.note{color:#94a3b8;font-size:12px;margin:4px 0 12px;line-height:1.4;}' +
+            'h2{font-size:16px;color:#4ecca3;margin:18px 0 6px;}' +
+            '.wrap{overflow:auto;max-height:78vh;border:1px solid #334155;border-radius:8px;}' +
+            'table{border-collapse:collapse;font-size:12px;min-width:100%;}' +
+            'th{position:sticky;top:0;background:#1e293b;color:#cbd5e1;text-align:center;padding:6px 8px;border-bottom:2px solid #f0a500;z-index:2;white-space:nowrap;}' +
+            'th .sub{font-weight:normal;font-size:10px;color:#94a3b8;margin-top:2px;}' +
+            'td{padding:4px 8px;border-bottom:1px solid #1e293b;text-align:center;vertical-align:top;}' +
+            'td.nm{text-align:left;white-space:nowrap;position:sticky;left:0;background:#0f172a;}' +
+            'tr:nth-child(even) td{background:#111c33;}tr:nth-child(even) td.nm{background:#111c33;}' +
+            '.ln{display:inline-block;min-width:30px;padding:1px 6px;border-radius:4px;font-weight:bold;}' +
+            'td.chg{outline:2px solid #f0a500;outline-offset:-2px;}' +
+            '.was{font-size:10px;color:#fbbf24;margin-top:2px;white-space:nowrap;}' +
+            'td.gap{color:#64748b;}tr.gone td{color:#64748b;}' +
+            'tr.sum td{font-weight:bold;color:#f0a500;border-top:2px solid #334155;}' +
+            '@media print{body{background:#fff;color:#000;padding:0;}.bar button,.bar a{display:none;}.wrap{max-height:none;overflow:visible;border:none;}th{position:static;background:#eee;color:#000;}td.nm{position:static;background:#fff!important;}tr:nth-child(even) td{background:#fff;}.note,th .sub{color:#333;}h2{color:#000;}.was{color:#92400e;}tr.sum td{color:#000;}}' +
+            '</style></head><body>' +
+            '<div class="bar"><h1>&#128260; ' + title + '</h1>' +
+            '<button class="back" onclick="window.close()">&larr; Back to the bid</button>' +
+            '<button onclick="window.print()">&#128424; Print</button>' +
+            '<a class="xl" href="' + csvHref + '" download="Rebid_History_' + rbYear() + '-' + (rbYear() + 1) + '.csv">&#128202; Save for Excel</a></div>' +
+            '<div class="note">Each column is a round of bidding: the original bid, then the lines after each rebid. A <b>highlighted</b> cell is a new line in that round, with who had it in the round before. ' +
+            'People are matched by name, so this stays right after a seniority reshuffle. Saved ' + new Date().toLocaleString() + '.</div>' +
+            (body || '<p>No rebids yet.</p>') + '</body></html>';
+    }
+
+    function openRebidFullHistory() {
+        var url = URL.createObjectURL(new Blob([buildRebidHistoryHTML()], { type: 'text/html' }));
+        var w = window.open(url, '_blank');
+        if (!w) location.href = url;
+    }
+
+    // "Rebid History" button next to the main History button, once there is a rebid
+    function rbToolbarButton() {
+        var has = rbList().length > 0, btn = document.getElementById('rebidHistBtn');
+        if (!has) { if (btn) btn.remove(); return; }
+        if (btn) return;
+        var hb = document.getElementById('bidHistoryBtn');
+        if (!hb || !hb.parentNode) return;
+        btn = document.createElement('button');
+        btn.className = 'btn'; btn.id = 'rebidHistBtn';
+        btn.style.cssText = 'background:#b45309;color:white;';
+        btn.title = 'Every rebid, one column per round, in a new tab';
+        btn.innerHTML = '&#128260; Rebid History';
+        btn.onclick = openRebidFullHistory;
+        hb.parentNode.insertBefore(btn, hb.nextSibling);
+    }
 
     function getLineToBidder() {
         const lineToName = {};
@@ -1622,6 +1955,27 @@ function isLineConfirmed(lineNbr) {
         confirmMsg += '\nAll cleared bids will be saved to history.\nContinue?';
         
         if (!confirm(confirmMsg)) return;
+        if (!rebidsLoaded) {
+            if (!confirm('The rebid history could not be loaded from Firebase, so this rollback will NOT be added to it.\n\nDo it anyway as a plain correction?')) return;
+            doRollback(key, 'fix');
+            return;
+        }
+        rbAskRollbackKind(prefix, nbr, personName, function (mode) { doRollback(key, mode); });
+    }
+
+    function doRollback(key, mode) {
+        var parts = key.split('-');
+        var prefix = parts[0];
+        var nbr = parseInt(parts[1]);
+        var group = prefix === 'g1' ? GROUP1 : GROUP2;
+        var person = group.find(function(p) { return p.nbr === nbr; });
+        var personName = person ? person.name : key;
+        var affectedCount = 0;
+        for (var c = nbr; c <= group.length; c++) if (assignments[prefix + '-' + c]) affectedCount++;
+
+        // Rebid history: save the starting point BEFORE anything is cleared
+        var rebid = rbRecordRollback(prefix, nbr, mode);
+        if (rebid && mode === 'new') rbDownloadBackup(rebid.n);
         
         var rollbackTimestamp = new Date().toISOString();
         
@@ -1687,6 +2041,7 @@ function isLineConfirmed(lineNbr) {
         
         saveLocal();
         saveToCloud();
+        if (rebid) saveRebids();
         renderAll();
         updateUndoRollbackDropdown();
     }
