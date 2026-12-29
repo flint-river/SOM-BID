@@ -434,7 +434,6 @@ function renderAdmin() {
             return '<div class="day' + (s || o ? ' taken' : '') + '"><span class="n">' + d + '</span>' + (s ? '<span class="t ov-s">' + esc(s.name) + '</span>' : '') + (o ? '<span class="t ov-o">' + esc(o.name) + '</span>' : '') + '</div>';
         }) + '</div>';
     }
-    html += '<div id="explainBox" class="hidden">' + explainHTML() + '</div>';
     app.innerHTML = html;
     wireAdmin();
 }
@@ -453,7 +452,7 @@ function wireAdmin() {
     $('aRefresh').onclick = refreshList;
     $('aSettings').onclick = showSettings;
     if ($('aCsv')) $('aCsv').onclick = saveCsv;
-    $('aExplain').onclick = function () { $('explainBox').classList.toggle('hidden'); };
+    $('aExplain').onclick = showWhatTheySee;
     document.querySelectorAll('[data-start]').forEach(function (b) { b.onclick = function () { showText(b.getAttribute('data-start'), 'start'); }; });
     document.querySelectorAll('[data-up]').forEach(function (b) { b.onclick = function () { showText(b.getAttribute('data-up'), 'up'); }; });
     document.querySelectorAll('[data-set]').forEach(function (b) { b.onclick = function () { adminSet(b.getAttribute('data-set')); }; });
@@ -563,6 +562,22 @@ async function refreshList() {
     await putJSON(path('leapBalanceCodes'), nextCodes);
     await putJSON(path('leapBalance'), Object.assign({}, LB, { salt: salt, people: nextPeople, picks: keepPicks, config: cfg(), listAt: new Date().toISOString(), open: dropped ? false : !!LB.open }));
     await loadAll(); render(); toast(dropped ? 'List saved. ' + dropped + ' pick(s) removed, so the balance is CLOSED until you open it again.' : 'List saved');
+}
+
+// Preview of a person's page (uses the first person still waiting in SOM, or anyone)
+function showWhatTheySee() {
+    var list = people('g2').concat(people('g1')), p = list.find(function (x) { return !isDone(x); }) || list[0];
+    var sample = p ? '<div class="card"><div style="font-size:18px;"><b>' + esc(p.name) + '</b> &middot; ' + typeOf(p.key.split('-')[0]) + ' #' + p.nbr + ' &middot; Line ' + esc(lineNum(p.line)) + '</div></div>' +
+        '<div class="status wait">You are <b>#' + placeOf(p).pos + ' of ' + placeOf(p).of + ' ' + typeOf(p.key.split('-')[0]) + 's</b> in line. ... (this box changes: Not open yet / waiting / It&rsquo;s your turn! / You&rsquo;re all set)</div>' : '';
+    var bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = '<div class="modal" style="max-width:760px;max-height:92vh;overflow:auto;"><div class="bar" style="justify-content:space-between;"><h3 style="margin:0;">&#128196; What they see</h3><button id="wClose">Close</button></div>' +
+        '<div class="sub" style="margin:6px 0 4px;">This is the top of each person&rsquo;s page. Under it they see a calendar of their own work days in ' + esc(monthsLabel()) + '.</div>' +
+        sample + explainHTML() + '<div class="bar" style="justify-content:flex-end;"><button id="wClose2">Close</button></div></div>';
+    document.body.appendChild(bg);
+    var close = function () { bg.remove(); };
+    bg.querySelector('#wClose').onclick = close; bg.querySelector('#wClose2').onclick = close;
+    bg.addEventListener('click', function (e) { if (e.target === bg) close(); });
 }
 
 function showText(key, kind) {
