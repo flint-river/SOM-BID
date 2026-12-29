@@ -189,7 +189,8 @@ function people(prefix) {
         });
 }
 function picksOf(key) { var p = LB && LB.picks && LB.picks[key]; return (p && p.days) ? p.days.slice() : []; }
-function isDone(p) { return picksOf(p.key).length >= (p.extra || 1); }
+function isSkipped(p) { return !!(LB && LB.people && LB.people[p.key] && LB.people[p.key].skip); }
+function isDone(p) { return isSkipped(p) || picksOf(p.key).length >= (p.extra || 1); }
 function upNow(prefix) { var list = people(prefix); for (var i = 0; i < list.length; i++) if (!isDone(list[i])) return list[i]; return null; }
 function placeOf(p) {
     var list = people(p.key.split('-')[0]), i = list.findIndex(function (x) { return x.key === p.key; });
@@ -332,7 +333,8 @@ function renderPerson() {
     var pl = placeOf(p), now = upNow(prefix), mine = picksOf(myKey), done = isDone(p);
     var myTurn = LB.open && now && now.key === myKey;
     var st;
-    if (!LB.open && !done) st = '<div class="status closed">The Leap Year Balance hasn&rsquo;t started yet. Chris will let you know when it opens.</div>';
+    if (!LB.open && !done && !isSkipped(p)) st = '<div class="status closed">The Leap Year Balance hasn&rsquo;t started yet. Chris will let you know when it opens.</div>';
+    else if (isSkipped(p)) st = '<div class="status closed">Chris has marked you as <b>skipped</b> for the Leap Year Balance, so you don&rsquo;t need to pick a day. Questions? Contact Chris.</div>';
     else if (done) st = '<div class="status done">&#9989; Your Leap Year Balance day' + (mine.length > 1 ? 's are ' : ' is ') + '<b>' + mine.map(nice).join(', ') + '</b>. You&rsquo;re all set! Need a change? Contact Chris (a change puts you at the back of the line).</div>';
     else if (myTurn) st = '<div class="status turn">&#127881; <b>It&rsquo;s your turn!</b> Tap a green day below to pick it.' + (p.extra > 1 ? ' You get <b>' + p.extra + ' days</b>; you have ' + (p.extra - mine.length) + ' left to pick.' : '') +
         (eligible(p).length ? '' : '<br><b>There are no open days left for you. Please contact Chris.</b>') + '</div>';
@@ -385,8 +387,8 @@ function renderAdmin() {
         '<div class="sub" style="margin-top:8px;">Months: <b>' + esc(monthsLabel()) + '</b> &middot; Blacked out: <b>' + (blackoutList().map(function (k) { return esc(blackoutName(k)) + ' ' + (parseKey(k).getMonth() + 1) + '/' + parseKey(k).getDate(); }).join(', ') || 'none') + '</b> &middot; Contract: <b>' + (c.target || 152) + ' days</b></div>';
     if (setUp) {
         html += '<div class="progress" style="margin-top:10px;">' + GROUPS.map(function (g) {
-            var list = people(g.p), done = list.filter(isDone).length, now = upNow(g.p);
-            return '<div>' + g.t + ': <b>' + done + ' of ' + list.length + '</b> picked' + (now ? ' &middot; up now: <b>#' + now.nbr + ' ' + esc(now.name) + '</b>' : list.length ? ' &middot; <b>all done &#9989;</b>' : '') + '</div>';
+            var list = people(g.p), done = list.filter(isDone).length, now = upNow(g.p), sk = list.filter(isSkipped).length;
+            return '<div>' + g.t + ': <b>' + done + ' of ' + list.length + '</b> done' + (sk ? ' (' + sk + ' skipped)' : '') + (now ? ' &middot; up now: <b>#' + now.nbr + ' ' + esc(now.name) + '</b>' : list.length ? ' &middot; <b>all done &#9989;</b>' : '') + '</div>';
         }).join('') + '</div>';
     }
     html += '</div>';
@@ -406,13 +408,15 @@ function renderAdmin() {
         html += '<h2>' + g.t + 's (' + list.length + ')</h2><div class="card" style="overflow:auto;"><table><tr><th>#</th><th>Name</th><th>Line</th><th>Days</th><th>Status</th><th>Day off</th><th></th></tr>' +
             list.map(function (p) {
                 var mine = picksOf(p.key), done = isDone(p), isNow = now && now.key === p.key, pk = LB.picks && LB.picks[p.key];
-                var stt = done ? '<span class="pill p-done">picked</span>' : isNow ? '<span class="pill p-now">up now</span>' : '<span class="pill p-wait">waiting</span>';
+                var stt = isSkipped(p) ? '<span class="pill p-left">skipped</span>' : done ? '<span class="pill p-done">picked</span>' : isNow ? '<span class="pill p-now">up now</span>' : '<span class="pill p-wait">waiting</span>';
                 return '<tr class="' + (isNow ? 'now' : '') + '"><td>' + p.nbr + '</td><td>' + esc(p.name) + (p.back ? ' <span class="pill p-left" title="Their pick was changed, so they pick after everyone else">back of line</span>' : '') + '</td><td>' + esc(lineNum(p.line)) + '</td><td>' + (cfg().target + p.extra) + '</td><td>' + stt + '</td><td>' +
                     (mine.length ? mine.map(nice).join(', ') + (pk && pk.by === 'admin' ? ' <span class="sub">(set by you)</span>' : '') : '&mdash;') + '</td><td><div class="row-actions">' +
                     '<button class="b-blue" data-start="' + p.key + '">&#128203; Start text</button>' +
                     '<button class="b-amber" data-up="' + p.key + '">&#128203; You&rsquo;re up</button>' +
                     (mine.length ? '<button class="b-red" data-clear="' + p.key + '" title="Takes their day away and sends them to the back of the line">Change &rarr; back of line</button>'
                                  : '<button data-set="' + p.key + '" title="Enter their day for them">Set</button>') +
+                    (mine.length ? '' : isSkipped(p) ? '<button class="b-teal" data-unskip="' + p.key + '" title="Put them back in line at their seniority spot">Unskip</button>'
+                                                      : '<button data-skip="' + p.key + '" title="They will not pick; the turn moves on">Skip</button>') +
                     '<button data-reset="' + p.key + '" title="Clear this person and everyone below them in ' + g.t + ' seniority">Reset from here</button>' +
                     '</div></td></tr>';
             }).join('') + '</table></div>';
@@ -460,6 +464,22 @@ function wireAdmin() {
             await delJSON(sub(path('leapBalance'), 'picks/' + k));
             await putJSON(sub(path('leapBalance'), 'people/' + k + '/back'), new Date().toISOString());
             await loadAll(); render(); toast(p.name + ' is now at the back of the line');
+        };
+    });
+    document.querySelectorAll('[data-skip]').forEach(function (b) {
+        b.onclick = async function () {
+            var k = b.getAttribute('data-skip'), p = LB.people[k];
+            if (!confirm('Skip ' + p.name + '?\n\nThey will not pick a Leap Year Balance day (their line stays at ' + ((cfg().target || 152) + p.extra) + ' days), and the turn moves on to the next person.\n\nYou can Unskip them later.')) return;
+            await putJSON(sub(path('leapBalance'), 'people/' + k + '/skip'), true);
+            await loadAll(); render(); toast(p.name + ' skipped');
+        };
+    });
+    document.querySelectorAll('[data-unskip]').forEach(function (b) {
+        b.onclick = async function () {
+            var k = b.getAttribute('data-unskip'), p = LB.people[k];
+            if (!confirm('Unskip ' + p.name + '?\n\nThey go back in line at their seniority spot. If people below them already picked, ' + p.name + ' will be up right away and can pick from the days still open.')) return;
+            await delJSON(sub(path('leapBalance'), 'people/' + k + '/skip'));
+            await loadAll(); render();
         };
     });
     document.querySelectorAll('[data-reset]').forEach(function (b) {
@@ -528,6 +548,7 @@ async function refreshList() {
         nextCodes[x.key] = code;
         nextPeople[x.key] = { name: x.name, nbr: x.nbr, line: x.line, extra: x.extra, hash: await sha(salt + ':' + code) };
         if (old && old.line === x.line && old.back) nextPeople[x.key].back = old.back;
+        if (old && old.skip) nextPeople[x.key].skip = true;
     }
     Object.keys(cur).forEach(function (k) { if (!nextPeople[k]) { removed.push(cur[k].name + (picksOf(k).length ? ' (HAS A PICK)' : '')); delete nextCodes[k]; } });
     var msg = (Object.keys(cur).length ? 'Refresh the list from the bid?' : 'Set up the list from the bid?') + '\n\n' +
@@ -618,7 +639,7 @@ function saveCsv() {
     GROUPS.forEach(function (g) {
         people(g.p).forEach(function (p) {
             var pk = LB.picks && LB.picks[p.key];
-            rows.push([g.t, p.nbr, p.name, lineNum(p.line), (cfg().target || 152) + p.extra, picksOf(p.key).map(nice).join('; '), pk ? (pk.by === 'admin' ? 'Chris' : 'self') : '', pk ? new Date(pk.at).toLocaleString() : '']);
+            rows.push([g.t, p.nbr, p.name, lineNum(p.line), (cfg().target || 152) + p.extra, isSkipped(p) ? 'SKIPPED' : picksOf(p.key).map(nice).join('; '), pk ? (pk.by === 'admin' ? 'Chris' : 'self') : '', pk ? new Date(pk.at).toLocaleString() : '']);
         });
     });
     var csv = '\ufeff' + rows.map(function (r) { return r.map(q).join(','); }).join('\r\n');
