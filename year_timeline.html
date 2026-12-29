@@ -870,10 +870,11 @@
                     // For off days, use dayCode 8 (green)
                     const effectiveDayCode = (shift === '--' || shift === '-' || !shift) ? 8 : dayCode;
 
-                    const color = getColorForCode(effectiveDayCode);
-                    const textColor = needsLightText(effectiveDayCode) ? '#fff' : '#000';
+                    const isLYB = !!(dayData && dayData.b === 2);
+                    const color = isLYB ? '#0d9488' : getColorForCode(effectiveDayCode);
+                    const textColor = isLYB ? '#fff' : (needsLightText(effectiveDayCode) ? '#fff' : '#000');
                     const isOverride = dayData && dayData.b === 1;
-                    const displayText = getShiftDisplay(shift);
+                    const displayText = isLYB ? 'LYB' : getShiftDisplay(shift);
                     const isHol = isHoliday(dateStr);
                     const holidayCellClass = isHol ? 'holiday-cell' : '';
                     const monthShadeClass = dayMonthIndices[dayIndex] % 2 === 0 ? 'month-even' : 'month-odd';
@@ -1296,6 +1297,20 @@
                         await PatternLoader.load('patterns.json');
                     }
                 }
+
+                // Leap Year Balance days off (from leap_balance.html) show as LYB
+                try {
+                    const lr = await fetch(BID_CONFIG.getFirebaseUrl() + BidYearIntegration.getFirebaseDataPath('leapBalance'));
+                    const lb = lr.ok ? await lr.json() : null;
+                    const ov = {};
+                    if (lb && lb.people && lb.picks) Object.keys(lb.picks).forEach(k => {
+                        const p = lb.people[k], pk = lb.picks[k];
+                        if (!p || !p.line || !pk || !pk.days) return;
+                        ov[p.line] = ov[p.line] || {};
+                        pk.days.forEach(d => { ov[p.line][d] = true; });
+                    });
+                    window.LEAP_OVERRIDES = ov;
+                } catch (e) { console.warn('[YearTimeline] Leap Year Balance not loaded', e); }
 
                 // Initialize calendar
                 if (typeof initializeCalendar === 'function') {

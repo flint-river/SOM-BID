@@ -509,6 +509,7 @@
                 bidHistory = data.bidHistory || {};
                 rollbackStack = data.rollbackStack || [];
                 await loadRebids();
+                await loadLeapPicks();
                 
                 // Backup to localStorage
                 saveHistoryToLocal();
@@ -963,6 +964,7 @@
         renderHolidaySubheaders();
         updateStats();
         try {
+            if (applyLeapPicks()) { /* calendar rebuilt for Leap Year Balance days */ }
             if (isAdmin && rebidsLoaded && (rbCheckFinished() || rebidsDirty)) { rebidsDirty = false; saveRebids(); }
             updateRebidBox();
             rbToolbarButton();
@@ -980,6 +982,66 @@
     let rebidsDirty = false;    // Rebid 1 was brought over from the undo list and still needs saving (admin)
 
     function rbYear() { return (typeof BID_CONFIG !== 'undefined' && BID_CONFIG.getBidYear) ? BID_CONFIG.getBidYear() : new Date().getFullYear(); }
+    // ===== Leap Year Balance (picked on leap_balance.html): load picks, mark them as LYB days off =====
+    var LYB_BG = '#0d9488';
+    var lybLastJSON = '';
+    async function loadLeapPicks() {
+        try {
+            var r = await fetch(FIREBASE_URL + ((typeof BidYearIntegration !== 'undefined') ? BidYearIntegration.getFirebaseDataPath('leapBalance') : '/bid/leapBalance.json'));
+            lybData = r.ok ? await r.json() : null;
+            applyLeapPicks();
+        } catch (e) { console.warn('Leap Year Balance picks not loaded', e); }
+    }
+    var lybData = null;
+    // A day off only counts while that person still holds that line (a rebid can move people)
+    function applyLeapPicks() {
+        var lb = lybData, ov = {};
+        if (lb && lb.people && lb.picks) Object.keys(lb.picks).forEach(function (k) {
+            var p = lb.people[k], pk = lb.picks[k];
+            if (!p || !p.line || !pk || !pk.days || assignments[k] !== p.line) return;
+            ov[p.line] = ov[p.line] || {};
+            pk.days.forEach(function (d) { ov[p.line][d] = true; });
+        });
+        var j = JSON.stringify(ov);
+        if (j !== lybLastJSON) {
+            lybLastJSON = j;
+            window.LEAP_OVERRIDES = ov;
+            if (typeof initializeCalendar === 'function' && typeof ANNUAL_BID !== 'undefined' && ANNUAL_BID && ANNUAL_BID.length) initializeCalendar();
+            return true;
+        }
+        return false;
+    }
+    function isLeapDay(lineNbr, dateKey) {
+        return !!(window.LEAP_OVERRIDES && window.LEAP_OVERRIDES[lineNbr] && window.LEAP_OVERRIDES[lineNbr][dateKey]);
+    }
+
+    // A rollback (x) also clears Leap Year Balance picks from that person on down in that group,
+    // and closes the balance. A backup file of the balance downloads first.
+    async function clearLeapPicksFrom(prefix, nbr) {
+        try {
+            var base = FIREBASE_URL + BidYearIntegration.getFirebaseDataPath('leapBalance').replace(/\.json$/, '');
+            var r = await fetch(base + '.json');
+            var lb = r.ok ? await r.json() : null;
+            if (!lb || !lb.people) return;
+            var hit = Object.keys(lb.people).filter(function (k) {
+                return k.split('-')[0] === prefix && lb.people[k].nbr >= nbr && ((lb.picks && lb.picks[k]) || lb.people[k].back);
+            });
+            if (!hit.length) return;
+            var stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob([JSON.stringify({ savedAt: new Date().toISOString(), leapBalance: lb }, null, 1)], { type: 'application/json' }));
+            a.download = 'leap_balance_backup_' + rbYear() + '_rollback-' + prefix + '-' + nbr + '_' + stamp + '.json';
+            document.body.appendChild(a); a.click(); setTimeout(function () { a.remove(); }, 1500);
+            for (var i = 0; i < hit.length; i++) {
+                await fetch(base + '/picks/' + hit[i] + '.json', { method: 'DELETE' });
+                await fetch(base + '/people/' + hit[i] + '/back.json', { method: 'DELETE' });
+            }
+            await fetch(base + '/open.json', { method: 'PUT', body: 'false' });
+            await loadLeapPicks();
+            alert('Leap Year Balance: ' + hit.length + ' pick(s) from #' + nbr + ' on down were cleared, and the balance is now CLOSED.\n\nWhen the rebid is done, open the Leap Balance page, click Refresh list, then Open it again.');
+        } catch (e) { console.error('Leap Year Balance reset', e); alert('Could not clear the Leap Year Balance picks (' + e.message + '). Please reset them on the Leap Balance page.'); }
+    }
+
     function rbEsc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
     function isVacantName(name) { return /^\s*\(?\s*vacant\s*\)?\s*$/i.test(String(name || '')); }
     function rbGroup(prefix) { return prefix === 'g1' ? GROUP1 : GROUP2; }
@@ -2107,6 +2169,7 @@ function isLineConfirmed(lineNbr) {
         saveLocal();
         saveToCloud();
         if (rebid) saveRebids();
+        clearLeapPicksFrom(prefix, nbr);
         renderAll();
         updateUndoRollbackDropdown();
     }
@@ -3537,10 +3600,11 @@ function isLineConfirmed(lineNbr) {
                         classes += ' off-day';
                     }
 
+                    if (dayData.b === 2) { bgColor = LYB_BG; textColor = '#FFFFFF'; classes = 'manual-compare-cell'; }
                     let style = `background:${bgColor}; color:${textColor};`;
                     if (holiday) style += ' border: 2px solid #e94560;';
 
-                    html += `<div class="${classes}" style="${style}">${dayData.s}</div>`;
+                    html += `<div class="${classes}" style="${style}"${dayData.b === 2 ? ' title="Leap Year Balance day off"' : ''}>${dayData.b === 2 ? 'LYB' : dayData.s}</div>`;
                 } else {
                     html += '<div class="manual-compare-cell empty"></div>';
                 }
@@ -5046,6 +5110,8 @@ function isLineConfirmed(lineNbr) {
                     bgColor = '#FF0000';
                     textColor = '#FFFFFF';
                 }
+                const isLYB = dayData.b === 2;
+                if (isLYB) { bgColor = LYB_BG; textColor = '#FFFFFF'; }
 
                 const dayCell = document.createElement('div');
                 dayCell.className = 'cal-day' + (holiday ? ' holiday' : '') + (colors.isOffDay && !isBalanceDay ? ' off-day' : '') + (myLifeInfo ? ' mylife-day' : '');
@@ -5062,7 +5128,8 @@ function isLineConfirmed(lineNbr) {
 
                 const shiftCode = document.createElement('span');
                 shiftCode.className = 'shift-code';
-                shiftCode.textContent = dayData.s;
+                shiftCode.textContent = isLYB ? 'LYB' : dayData.s;
+                if (isLYB) dayCell.title = 'Leap Year Balance day off (was ' + (dayData.was || '') + ')';
                 dayCell.appendChild(shiftCode);
 
                 if (holiday) {
@@ -5686,6 +5753,7 @@ body.print-legal .year-table td.day-num { font-size: 11px; height: 18px; }
 .shift-cell.hol { background: #FFD700 !important; }
 .shift-cell.ppt { background: #9370DB !important; color: #fff; }
 .shift-cell.ptd { background: #D2B48C !important; color: #000; }
+.shift-cell.lyb { background: #0d9488 !important; color: #fff; font-weight: bold; }
 .shift-cell.special { background: #FF4500 !important; color: #fff; }
 .shift-cell.training { background: #4169E1 !important; color: #fff; }
 /* Swapped days keep the normal colors (the SW- text marks the swap): SW-shift = work color, SW-OFF = off-day green */
@@ -5970,8 +6038,9 @@ ${shiftPaletteHTML}    <div class="drag-palette no-print" style="background:#e8e
                 if (d <= daysInMonth) {
                     const dateStr = year + '-' + (monthIdx + 1) + '-' + d;
                     const dayData = calData.days[dateStr];
-                    const shift = dayData ? dayData.s : '--';
-                    const cellClass = shift === '--' ? 'off' : 'work';
+                    const isLYB = !!(dayData && dayData.b === 2);
+                    const shift = isLYB ? 'LYB' : (dayData ? dayData.s : '--');
+                    const cellClass = isLYB ? 'lyb' : (shift === '--' ? 'off' : 'work');
                     const isHoliday = holidaysObj[dateStr] ? ' holiday-cell' : '';
                     html += '<td class="shift-cell ' + cellClass + isHoliday + '" contenteditable="true" draggable="true" data-date="' + dateStr + '">' + shift + '</td>';
                 } else {
@@ -6435,9 +6504,11 @@ function downloadAsHTML() {
 // Helper to update cell color based on content
 function updateCellColor(cell) {
     var val = cell.textContent.trim().toUpperCase();
-    cell.classList.remove('work', 'off', 'vac', 'hol', 'ppt', 'ptd', 'special', 'training', 'swap', 'swapoff', 'compoff', 'compwork', 'ot', 'dt');
+    cell.classList.remove('work', 'off', 'vac', 'hol', 'ppt', 'ptd', 'lyb', 'special', 'training', 'swap', 'swapoff', 'compoff', 'compwork', 'ot', 'dt');
     if (val === '--' || val === '') {
         cell.classList.add('off');
+    } else if (val === 'LYB') {
+        cell.classList.add('lyb');
     } else if (val === 'VAC') {
         cell.classList.add('vac');
     } else if (val === 'HOL') {
@@ -7121,7 +7192,7 @@ function partnerCounts(p) {
 }
 
 // ---------- Swap engine: every swap is recorded so it can be undone or dragged back ----------
-var OFF_LIKE = ['--', '', 'OFF', 'VAC', 'HOL', 'PPT', 'PTD', 'SW-OFF', 'SWAP-OFF', 'COMP-OFF'];
+var OFF_LIKE = ['--', '', 'OFF', 'VAC', 'HOL', 'PPT', 'PTD', 'LYB', 'SW-OFF', 'SWAP-OFF', 'COMP-OFF'];
 
 function clearDragState() {
     draggedValue = null;
@@ -9192,9 +9263,10 @@ window.addEventListener('DOMContentLoaded', function () {
                         cell.style.border = '2px solid #e94560';
                     }
 
+                    if (dayData.b === 2) { bgColor = LYB_BG; textColor = '#FFFFFF'; cell.title = 'Leap Year Balance day off'; }
                     cell.style.background = bgColor;
                     cell.style.color = textColor;
-                    cell.textContent = dayData.s;
+                    cell.textContent = dayData.b === 2 ? 'LYB' : dayData.s;
                 } else {
                     // Beyond end of month - leave blank but visible
                     cell.style.background = '#1a1a2e';
@@ -9634,6 +9706,8 @@ window.addEventListener('DOMContentLoaded', function () {
     // Get shift for a given line and date
     function getShiftForDate(lineData, date) {
         const lineNbr = lineData.lineNbr;
+        // Leap Year Balance day off goes to ASCENT as a plain OFF
+        if (isLeapDay(lineNbr, date.getFullYear() + '-' + (date.getMonth() + 1) + '-' + date.getDate())) return 'OFF';
         
         // Check for May overrides first
         if (typeof MAY_OVERRIDES !== 'undefined' && MAY_OVERRIDES[lineNbr]) {
@@ -10023,7 +10097,10 @@ window.addEventListener('DOMContentLoaded', function () {
         let isOverride = false;
         let shiftCode = '';
         
-        if (typeof MAY_OVERRIDES !== 'undefined' && MAY_OVERRIDES[lineNbr] && MAY_OVERRIDES[lineNbr][dateKey]) {
+        if (isLeapDay(lineNbr, dateKey)) {
+            shiftCode = '--';
+            isOverride = true;
+        } else if (typeof MAY_OVERRIDES !== 'undefined' && MAY_OVERRIDES[lineNbr] && MAY_OVERRIDES[lineNbr][dateKey]) {
             shiftCode = MAY_OVERRIDES[lineNbr][dateKey];
             isOverride = true;
         } else {

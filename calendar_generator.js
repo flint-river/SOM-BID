@@ -109,6 +109,14 @@ function generateCalendar() {
                 }
             });
         }
+
+        // Leap Year Balance days off (picked on leap_balance.html): off, marked b:2, original shift kept in .was
+        if (typeof window !== 'undefined' && window.LEAP_OVERRIDES && window.LEAP_OVERRIDES[lineNbr]) {
+            Object.keys(window.LEAP_OVERRIDES[lineNbr]).forEach(dateStr => {
+                const day = calendar[lineNbr].days[dateStr];
+                if (day) { day.was = day.s; day.s = '--'; day.b = 2; }
+            });
+        }
     });
 
     return calendar;

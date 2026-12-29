@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Leap Year Balance - Polish Bid</title>
+<style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Arial, sans-serif; background: #0f172a; color: #e5e7eb; }
+    .wrap { max-width: 1100px; margin: 0 auto; padding: 16px; }
+    h1 { font-size: 22px; color: #f0a500; margin: 4px 0 2px; }
+    h2 { font-size: 17px; color: #4ecca3; margin: 18px 0 8px; }
+    h3 { font-size: 15px; color: #f0a500; margin: 14px 0 6px; }
+    .sub { color: #94a3b8; font-size: 13px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 14px 16px; margin: 12px 0; }
+    .explain { line-height: 1.5; font-size: 15px; }
+    .explain ol { padding-left: 22px; margin: 6px 0; }
+    .explain li { margin: 4px 0; }
+    .asap { background: #422006; border: 1px solid #f59e0b; color: #fde68a; border-radius: 8px; padding: 10px 12px; margin-top: 10px; font-size: 15px; }
+    .status { font-size: 17px; line-height: 1.45; border-radius: 10px; padding: 14px 16px; margin: 12px 0; border: 2px solid #334155; background: #1e293b; }
+    .status.turn { border-color: #22c55e; background: #052e16; }
+    .status.done { border-color: #4ecca3; background: #022c22; }
+    .status.wait { border-color: #f0a500; }
+    .status.closed { border-color: #64748b; color: #cbd5e1; }
+    .status.err { border-color: #ef4444; background: #450a0a; }
+    .months { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+    .month { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px; }
+    .month-name { font-weight: bold; color: #f0a500; text-align: center; margin-bottom: 6px; }
+    .dow, .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+    .dow div { text-align: center; font-size: 11px; color: #94a3b8; }
+    .day { min-height: 54px; border-radius: 6px; padding: 3px; font-size: 11px; text-align: center; background: #0f172a; color: #64748b; border: 1px solid #1e293b; position: relative; }
+    .day .n { font-weight: bold; font-size: 13px; display: block; }
+    .day .t { display: block; font-size: 9px; line-height: 1.15; margin-top: 2px; word-break: break-word; }
+    .day.work { background: #14532d; color: #dcfce7; border-color: #166534; }
+    .day.work.pickable { background: #16a34a; color: #fff; cursor: pointer; border-color: #22c55e; }
+    .day.work.pickable:hover { outline: 3px solid #fff; }
+    .day.taken { background: #334155; color: #cbd5e1; border-color: #475569; }
+    .day.black { background: #7f1d1d; color: #fecaca; border-color: #991b1b; }
+    .day.mine { background: #0d9488; color: #fff; border: 2px solid #fde047; }
+    .day.empty { background: transparent; border: none; }
+    .legend { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 12px; color: #cbd5e1; margin: 8px 0; }
+    .legend span::before { content: ''; display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; background: var(--c); border: 1px solid rgba(255,255,255,.3); }
+    button, .btn { background: #334155; color: #fff; border: none; border-radius: 6px; padding: 7px 12px; font-size: 13px; font-weight: bold; cursor: pointer; }
+    button:hover { filter: brightness(1.15); }
+    button:disabled { opacity: .45; cursor: default; }
+    .b-green { background: #15803d; } .b-red { background: #b91c1c; } .b-blue { background: #2563eb; } .b-amber { background: #b45309; } .b-teal { background: #0d9488; }
+    table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    th { text-align: left; color: #94a3b8; font-weight: normal; border-bottom: 2px solid #f0a500; padding: 6px; }
+    td { border-bottom: 1px solid #334155; padding: 6px; vertical-align: middle; }
+    tr.now td { background: #052e16; }
+    tr.left td { color: #64748b; text-decoration: line-through; }
+    .pill { display: inline-block; border-radius: 10px; padding: 1px 8px; font-size: 11px; font-weight: bold; }
+    .p-wait { background: #334155; } .p-now { background: #16a34a; } .p-done { background: #0d9488; } .p-left { background: #475569; }
+    .row-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+    .row-actions button { padding: 4px 7px; font-size: 11px; }
+    .progress { display: flex; gap: 18px; flex-wrap: wrap; font-size: 15px; }
+    .progress b { color: #4ecca3; }
+    .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 12px; }
+    .modal { background: #1e293b; border: 2px solid #f0a500; border-radius: 12px; padding: 18px 20px; max-width: 460px; width: 100%; }
+    .modal h3 { margin-top: 0; }
+    .modal .big { font-size: 20px; font-weight: bold; color: #fde047; margin: 8px 0; }
+    .modal textarea { width: 100%; height: 230px; background: #0f172a; color: #e5e7eb; border: 1px solid #475569; border-radius: 6px; padding: 8px; font-size: 13px; }
+    .warn { background: #450a0a; border: 1px solid #ef4444; border-radius: 8px; padding: 10px; color: #fecaca; font-size: 14px; line-height: 1.4; }
+    input[type=text], input[type=date], input[type=password], select { background: #0f172a; color: #fff; border: 1px solid #475569; border-radius: 6px; padding: 6px 8px; font-size: 13px; }
+    .overview .day { min-height: 46px; }
+    .overview .day .t { font-size: 9px; }
+    .ov-s { color: #fde68a; } .ov-o { color: #a5f3fc; }
+    .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #15803d; color: #fff; padding: 10px 16px; border-radius: 8px; font-weight: bold; z-index: 60; }
+    .hidden { display: none !important; }
+    @media (max-width: 600px) { .day { min-height: 46px; } .wrap { padding: 10px; } .explain { font-size: 14px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+    <h1>&#9878;&#65039; Leap Year Balance <span id="yearLbl"></span></h1>
+    <div class="sub" id="subLbl">Loading&hellip;</div>
+    <div id="app"></div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-auth-compat.js"></script>
+<script src="BID_CONFIG.js"></script>
+<script src="bid_year_integration.js"></script>
+<script src="may_overrides.js"></script>
+<script src="pattern_loader.js"></script>
+<script src="calendar_generator.js"></script>
+<script>
+'use strict';
+var firebaseConfig = { apiKey: "AIzaSyDD7V8bTZK8q7ADvR7rx56n9UDZs5O7PjU", authDomain: "bid2026-58308.firebaseapp.com", databaseURL: "https://bid2026-58308-default-rtdb.firebaseio.com", projectId: "bid2026-58308" };
+try { if (typeof firebase !== 'undefined') firebase.initializeApp(firebaseConfig); } catch (e) { console.warn(e); }
+
+var FB = 'https://bid2026-58308-default-rtdb.firebaseio.com';
+var Y = 2027;                // bid year
+var CAL = {};                // every line's day-by-day schedule (without Leap Year Balance days)
+var SEN = { g1: [], g2: [] };
+var ASSIGN = {};
+var LB = null;               // /bid{Y}/leapBalance
+var CODES = {};              // admin only: /bid{Y}/leapBalanceCodes
+var isAdmin = false, myKey = null, myCode = null;
+var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+var MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+var GROUPS = [{ p: 'g1', t: 'SSOM' }, { p: 'g2', t: 'SOM' }];
+
+function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function path(t) { return (typeof BidYearIntegration !== 'undefined') ? BidYearIntegration.getFirebaseDataPath(t) : '/bid' + Y + '/' + t + '.json'; }
+function dkey(d) { return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); }
+function parseKey(k) { var p = String(k).split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
+function nice(k) { var d = parseKey(k); return DOW[d.getDay()] + ' ' + MON[d.getMonth()].slice(0, 3) + ' ' + d.getDate() + ', ' + d.getFullYear(); }
+function isOffCode(s) { return !s || s === '--' || s === '-'; }
+function typeOf(prefix) { return prefix === 'g1' ? 'SSOM' : 'SOM'; }
+function lineNum(line) { return String(line).split('-')[0]; }
+function toast(msg, bad) { var t = document.createElement('div'); t.className = 'toast'; if (bad) t.style.background = '#b91c1c'; t.textContent = msg; document.body.appendChild(t); setTimeout(function () { t.remove(); }, 3500); }
+
+async function getJSON(p) { var r = await fetch(FB + p + '?t=' + Date.now()); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
+async function putJSON(p, v) { var r = await fetch(FB + p, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(v) }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
+async function delJSON(p) { var r = await fetch(FB + p, { method: 'DELETE' }); if (!r.ok) throw new Error('HTTP ' + r.status); }
+function sub(p, child) { return p.replace(/\.json$/, '') + '/' + child + '.json'; }
+
+async function sha(text) {
+    var buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(buf)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+}
+function newCode() {
+    var A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', a = new Uint32Array(6), s = '';
+    crypto.getRandomValues(a);
+    for (var i = 0; i < 6; i++) s += A[a[i] % A.length];
+    return s;
+}
+
+// ---------- defaults (work for any future bid year) ----------
+function defaultConfig() {
+    var Y1 = Y + 1;
+    return { from: Y1 + '-1-1', to: Y1 + '-3-31', blackout: [Y1 + '-1-1'], blackoutNames: { [Y1 + '-1-1']: "New Year's Day" }, target: 152 };
+}
+function cfg() { return (LB && LB.config) || defaultConfig(); }
+function datesInRange() {
+    var c = cfg(), out = [];
+    for (var d = parseKey(c.from); d <= parseKey(c.to); d.setDate(d.getDate() + 1)) out.push(dkey(d));
+    return out;
+}
+function monthsLabel() {
+    var c = cfg(), a = parseKey(c.from), b = parseKey(c.to), names = [];
+    for (var d = new Date(a.getFullYear(), a.getMonth(), 1); d <= b; d.setMonth(d.getMonth() + 1)) names.push(MON[d.getMonth()]);
+    var yr = b.getFullYear();
+    if (names.length === 1) return names[0] + ' ' + yr;
+    return names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] + ' ' + yr;
+}
+function monthsShort() {
+    var c = cfg(), a = parseKey(c.from), b = parseKey(c.to), names = [];
+    for (var d = new Date(a.getFullYear(), a.getMonth(), 1); d <= b; d.setMonth(d.getMonth() + 1)) names.push(MON[d.getMonth()].slice(0, 3));
+    return names.join(', ').replace(/, ([^,]*)$/, ' or $1') + ' ' + b.getFullYear();
+}
+function blackoutList() { return (cfg().blackout || []); }
+function blackoutName(k) { var n = (cfg().blackoutNames || {})[k]; return n || 'holiday'; }
+
+// ---------- who is in it ----------
+function lineWorkDays(line) {
+    var c = CAL[line]; if (!c || !c.days) return null;
+    var n = 0; for (var d in c.days) if (!isOffCode(c.days[d].s)) n++; return n;
+}
+function isWork(line, k) { var c = CAL[line]; return !!(c && c.days[k] && !isOffCode(c.days[k].s)); }
+function shiftOn(line, k) { var c = CAL[line]; return c && c.days[k] ? c.days[k].s : ''; }
+
+// Everyone holding a line over the contract days (live from the bid), in seniority order
+function candidates() {
+    var out = [], ex = (LB && LB.excluded) || {}, target = cfg().target || 152;
+    GROUPS.forEach(function (g) {
+        SEN[g.p].slice().sort(function (a, b) { return a.nbr - b.nbr; }).forEach(function (p) {
+            var key = g.p + '-' + p.nbr, line = ASSIGN[key];
+            if (!line) return;
+            var n = lineWorkDays(line);
+            if (n === null || n <= target) return;
+            out.push({ key: key, prefix: g.p, nbr: p.nbr, name: p.name, line: line, extra: n - target, workDays: n, left: !!ex[line] });
+        });
+    });
+    return out;
+}
+// Picking order: seniority, except anyone whose pick was changed goes to the back of the line
+// (in the order they were sent back), so nobody else loses out.
+function people(prefix) {
+    var ppl = (LB && LB.people) || {};
+    return Object.keys(ppl).map(function (k) { return Object.assign({ key: k }, ppl[k]); })
+        .filter(function (p) { return p.key.split('-')[0] === prefix; })
+        .sort(function (a, b) {
+            if (!!a.back !== !!b.back) return a.back ? 1 : -1;
+            if (a.back && b.back && a.back !== b.back) return a.back < b.back ? -1 : 1;
+            return a.nbr - b.nbr;
+        });
+}
+function picksOf(key) { var p = LB && LB.picks && LB.picks[key]; return (p && p.days) ? p.days.slice() : []; }
+function isDone(p) { return picksOf(p.key).length >= (p.extra || 1); }
+function upNow(prefix) { var list = people(prefix); for (var i = 0; i < list.length; i++) if (!isDone(list[i])) return list[i]; return null; }
+function placeOf(p) {
+    var list = people(p.key.split('-')[0]), i = list.findIndex(function (x) { return x.key === p.key; });
+    return { pos: i + 1, of: list.length, ahead: list.slice(0, Math.max(i, 0)).filter(function (x) { return !isDone(x); }).length };
+}
+function takenBy(prefix, k, exceptKey) {
+    var list = people(prefix);
+    for (var i = 0; i < list.length; i++) if (list[i].key !== exceptKey && picksOf(list[i].key).indexOf(k) !== -1) return list[i];
+    return null;
+}
+function eligible(p) {
+    var bl = blackoutList(), prefix = p.key.split('-')[0];
+    return datesInRange().filter(function (k) { return isWork(p.line, k) && bl.indexOf(k) === -1 && !takenBy(prefix, k, p.key) && picksOf(p.key).indexOf(k) === -1; });
+}
+
+// ---------- loading ----------
+async function loadAll() {
+    var res = await Promise.all([
+        getJSON(BidYearIntegration.getSeniorityPath()).catch(function () { return null; }),
+        getJSON(path('all')).catch(function () { return null; }),
+        getJSON(path('leapBalance')).catch(function () { return null; })
+    ]);
+    var s = res[0] || {};
+    SEN.g1 = s.GROUP1 || []; SEN.g2 = s.GROUP2 || [];
+    ASSIGN = (res[1] && res[1].assignments) || {};
+    LB = res[2] || {};
+    if (isAdmin) CODES = (await getJSON(path('leapBalanceCodes')).catch(function () { return null; })) || {};
+}
+
+async function boot() {
+    var q = new URLSearchParams(location.search);
+    myCode = (q.get('code') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    BID_CONFIG.init(q.has('bidYear'));
+    await BID_CONFIG.ensureReady();
+    Y = BID_CONFIG.getBidYear();
+    FB = (BID_CONFIG.getFirebaseUrl && BID_CONFIG.getFirebaseUrl()) || FB;
+    document.getElementById('yearLbl').textContent = '\u2013 Bid Year ' + Y + '\u2013' + (Y + 1);
+    isAdmin = !myCode && sessionStorage.getItem('polish_bid_admin') === 'true';
+    try {
+        await PatternLoader.load('patterns.json');
+        window.LEAP_OVERRIDES = null;   // this page needs the schedules WITHOUT anyone's Leap Year Balance day
+        CAL = generateCalendar();
+    } catch (e) { console.error(e); }
+    await loadAll();
+    if (myCode) {
+        var h = await sha((LB.salt || '') + ':' + myCode);
+        myKey = Object.keys(LB.people || {}).find(function (k) { return LB.people[k].hash === h; }) || null;
+    }
+    render();
+    setInterval(async function () {   // keep everyone's view current
+        if (document.querySelector('.modal-bg')) return;
+        try { await loadAll(); render(); } catch (e) {}
+    }, 30000);
+}
+
+// ---------- shared wording ----------
+function explainHTML() {
+    var c = cfg(), bl = blackoutList().map(function (k) { return '<b>' + esc(blackoutName(k)) + ' (' + MON[parseKey(k).getMonth()].slice(0, 3) + ' ' + parseKey(k).getDate() + ')</b>'; });
+    var target = c.target || 152;
+    return '<div class="card explain">' +
+        '<h3>What is this?</h3>' +
+        '<p>This bid year has a February 29, so it has 366 days instead of 365. Because of that, some lines work <b>' + (target + 1) + ' days</b>, but our contract is <b>' + target + ' days</b>. ' +
+        'So each person on a ' + (target + 1) + '-day line gets <b>1 extra day off</b> to make it even.</p>' +
+        '<h3>Why ' + esc(monthsLabel()) + '?</h3>' +
+        '<p>Each extra day off leaves a shift that someone else has to cover. In these months, fewer people are on vacation, so our <b>relief people are more likely to be free</b> to cover it on their normal schedule. ' +
+        'In busier months, that same shift is more likely to need <b>overtime</b> to cover, which costs the company more. Picking from these months keeps that risk low.</p>' +
+        '<p>It&rsquo;s also <b>fair to everyone</b>: every person on a ' + (target + 1) + '-day line gets the same 1 day off, picked from the same months, in seniority order, just like the bid.</p>' +
+        '<h3>How it works</h3><ol>' +
+        '<li>You can only pick a day you are <b>scheduled to work</b> in ' + esc(monthsLabel()) + '. Your days are shown below.</li>' +
+        (bl.length ? '<li>' + bl.join(', ') + ' ' + (bl.length > 1 ? 'are' : 'is') + ' <b>blacked out</b>. It&rsquo;s a company holiday, so nobody can pick it.</li>' : '') +
+        '<li>We pick in <b>seniority order</b>. SSOMs pick in SSOM order, and SOMs pick in SOM order.</li>' +
+        '<li><b>Only one SSOM and one SOM can be off on the same day.</b> If someone above you already picked a day, it shows as taken.</li>' +
+        '<li>You can look at this page any time, but you can only pick <b>when it&rsquo;s your turn</b>. Please check back often.</li>' +
+        '<li><b>Everyone must pick.</b> The next person can&rsquo;t go until you do, so please pick soon after it&rsquo;s your turn.</li>' +
+        '<li><b>Be really sure before you confirm.</b> Once you confirm, your day is locked in. If you need to change it, contact Chris, but a change sends you to the <b>back of the line</b>: you pick again only <b>after everyone else has picked</b>, from whatever days are left. That way nobody else loses out.</li>' +
+        '<li>After you pick, your day shows as <b>LYB</b> (Leap Year Balance) on your line in the bid app, and your line becomes ' + target + ' days.</li>' +
+        '</ol>' +
+        '<div class="asap">&#9200; <b>Please pick ASAP when it&rsquo;s your turn.</b> We need to finish a few days <b>before the bid</b>, and the next person can&rsquo;t pick until you do. Questions? Contact Chris.</div>' +
+        '</div>';
+}
+function linkFor(code) { return location.origin + location.pathname + '?code=' + code; }
+function startText(p, code) {
+    var pl = placeOf(p), t = typeOf(p.key.split('-')[0]), target = cfg().target || 152;
+    return 'Hi ' + p.name + ', this is Chris. You hold Line ' + lineNum(p.line) + ' (' + t + '), which works ' + (target + p.extra) + ' days this bid year. ' +
+        'Our contract is ' + target + ' days, so you get ' + (p.extra > 1 ? p.extra + ' extra days off' : '1 extra day off') + ' in ' + monthsShort() + '.\n\n' +
+        'You\'ll pick your day on this page, which is just for you: ' + linkFor(code) + '\n' +
+        'Please don\'t share it, because the link is your key.\n\n' +
+        'We pick in seniority order. You are #' + pl.pos + ' of ' + pl.of + ' ' + t + 's. When it\'s your turn, the page will say "It\'s your turn!" ' +
+        'Please check the link often, so you\'ll know when you\'re up.\n\n' +
+        'Please be sure before you confirm. If you change your pick later, you go to the back of the line and pick again after everyone else.\n\n' +
+        'Please pick ASAP when it\'s your turn. We need everyone done a few days before the bid. Questions? Contact Chris.';
+}
+function upText(p, code) {
+    return 'Hi ' + p.name + ', this is Chris. It\'s your turn to pick your Leap Year Balance day off. Please pick ASAP, since we need to finish before the bid: ' + linkFor(code) + '\n' +
+        'Be sure before you tap Confirm. A change later puts you at the back of the line. Thanks!';
+}
+
+// ---------- calendar ----------
+function monthBlocks(cellFn) {
+    var c = cfg(), a = parseKey(c.from), b = parseKey(c.to), html = '<div class="months">';
+    for (var m = new Date(a.getFullYear(), a.getMonth(), 1); m <= b; m.setMonth(m.getMonth() + 1)) {
+        html += '<div class="month"><div class="month-name">' + MON[m.getMonth()] + ' ' + m.getFullYear() + '</div><div class="dow">' + DOW.map(function (d) { return '<div>' + d.slice(0, 2) + '</div>'; }).join('') + '</div><div class="days">';
+        for (var i = 0; i < m.getDay(); i++) html += '<div class="day empty"></div>';
+        var last = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
+        for (var d = 1; d <= last; d++) {
+            var k = m.getFullYear() + '-' + (m.getMonth() + 1) + '-' + d;
+            var inRange = parseKey(k) >= a && parseKey(k) <= b;
+            html += inRange ? cellFn(k, d) : '<div class="day"><span class="n">' + d + '</span></div>';
+        }
+        html += '</div></div>';
+    }
+    return html + '</div>';
+}
+
+function personCalendar(p, canPick) {
+    var prefix = p.key.split('-')[0], mine = picksOf(p.key), bl = blackoutList();
+    return monthBlocks(function (k, d) {
+        if (mine.indexOf(k) !== -1) return '<div class="day mine"><span class="n">' + d + '</span><span class="t">&#11088; Your pick</span></div>';
+        if (!isWork(p.line, k)) return '<div class="day"><span class="n">' + d + '</span><span class="t">off</span></div>';
+        if (bl.indexOf(k) !== -1) return '<div class="day black"><span class="n">' + d + '</span><span class="t">Blacked out<br>' + esc(blackoutName(k)) + '</span></div>';
+        var t = takenBy(prefix, k, p.key);
+        if (t) return '<div class="day taken"><span class="n">' + d + '</span><span class="t">Taken &ndash; ' + esc(t.name) + '</span></div>';
+        return '<div class="day work' + (canPick ? ' pickable" data-pick="' + k + '"' : '"') + '><span class="n">' + d + '</span><span class="t">' + esc(shiftOn(p.line, k)) + '</span></div>';
+    });
+}
+function legendHTML() {
+    return '<div class="legend"><span style="--c:#16a34a">Your work day &ndash; you can pick it (on your turn)</span><span style="--c:#0f172a">Not a work day for you</span>' +
+        '<span style="--c:#334155">Taken by someone above you (name shown)</span><span style="--c:#7f1d1d">Blacked out (holiday)</span><span style="--c:#0d9488">&#11088; Your pick</span></div>';
+}
+
+// ---------- person view ----------
+function renderPerson() {
+    var app = document.getElementById('app');
+    document.getElementById('subLbl').textContent = '';
+    if (!myKey) {
+        app.innerHTML = '<div class="status err">This link doesn&rsquo;t match anyone in the Leap Year Balance. Please check that you used the whole link from your text. Questions? Contact Chris.</div>';
+        return;
+    }
+    var p = Object.assign({ key: myKey }, LB.people[myKey]), prefix = myKey.split('-')[0], t = typeOf(prefix);
+    var pl = placeOf(p), now = upNow(prefix), mine = picksOf(myKey), done = isDone(p);
+    var myTurn = LB.open && now && now.key === myKey;
+    var st;
+    if (!LB.open && !done) st = '<div class="status closed">The Leap Year Balance hasn&rsquo;t started yet. Chris will let you know when it opens.</div>';
+    else if (done) st = '<div class="status done">&#9989; Your Leap Year Balance day' + (mine.length > 1 ? 's are ' : ' is ') + '<b>' + mine.map(nice).join(', ') + '</b>. You&rsquo;re all set! Need a change? Contact Chris (a change puts you at the back of the line).</div>';
+    else if (myTurn) st = '<div class="status turn">&#127881; <b>It&rsquo;s your turn!</b> Tap a green day below to pick it.' + (p.extra > 1 ? ' You get <b>' + p.extra + ' days</b>; you have ' + (p.extra - mine.length) + ' left to pick.' : '') +
+        (eligible(p).length ? '' : '<br><b>There are no open days left for you. Please contact Chris.</b>') + '</div>';
+    else st = '<div class="status wait">' + (p.back ? 'Your pick was changed, so you are now at the <b>back of the line</b>. ' : '') + 'You are <b>#' + pl.pos + ' of ' + pl.of + ' ' + t + 's</b> in line. <b>' + pl.ahead + (pl.ahead === 1 ? ' person is' : ' people are') + '</b> ahead of you.' +
+        (now ? ' <b>#' + now.nbr + ' ' + esc(now.name) + '</b> is picking now.' : '') + ' Check back often. When it&rsquo;s your turn, please pick <b>ASAP</b>.</div>';
+    app.innerHTML = '<div class="card"><div style="font-size:18px;"><b>' + esc(p.name) + '</b> &middot; ' + t + ' #' + p.nbr + ' &middot; Line ' + esc(lineNum(p.line)) + '</div></div>' +
+        st + explainHTML() + '<h2>Your days in ' + esc(monthsLabel()) + '</h2>' + legendHTML() + personCalendar(p, myTurn);
+    if (myTurn) app.querySelectorAll('[data-pick]').forEach(function (el) { el.onclick = function () { confirmPick(p, el.getAttribute('data-pick')); }; });
+}
+
+function confirmPick(p, k) {
+    var bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = '<div class="modal"><h3>&#9888;&#65039; Are you really sure?</h3><div>You picked</div><div class="big">' + nice(k) + '</div>' +
+        '<div class="warn">Once you confirm, <b>your day is locked in</b>. If you need to change it later, contact Chris, but a change sends you to the <b>back of the line</b>. You would pick again only after <b>everyone else</b> has picked, from whatever days are left.</div>' +
+        '<div class="bar" style="margin-top:14px;justify-content:flex-end;"><button id="mBack">Go back</button><button class="b-green" id="mYes">Yes, this is my day</button></div></div>';
+    document.body.appendChild(bg);
+    bg.querySelector('#mBack').onclick = function () { bg.remove(); };
+    bg.querySelector('#mYes').onclick = async function () {
+        this.disabled = true;
+        try {
+            await loadAll();   // make sure nothing changed while they were looking
+            var prefix = p.key.split('-')[0], now = upNow(prefix);
+            if (!LB.open) throw new Error('The Leap Year Balance is closed right now.');
+            if (!now || now.key !== p.key) throw new Error('It is not your turn right now.');
+            if (takenBy(prefix, k, p.key)) throw new Error('Someone just took that day. Please pick another one.');
+            var days = picksOf(p.key); days.push(k);
+            await putJSON(sub(path('leapBalance'), 'picks/' + p.key), { days: days, by: 'self', at: new Date().toISOString() });
+            bg.remove();
+            await loadAll(); render();
+            toast('Saved! Your day is ' + nice(k));
+        } catch (e) {
+            bg.remove(); await loadAll().catch(function () {}); render(); toast(e.message, true);
+        }
+    };
+}
+
+// ---------- admin view ----------
+function renderAdmin() {
+    var app = document.getElementById('app'), c = cfg(), ppl = LB.people || {};
+    var setUp = Object.keys(ppl).length > 0;
+    document.getElementById('subLbl').innerHTML = 'Admin &middot; ' + (LB.open ? '<b style="color:#4ecca3">OPEN</b> &ndash; people can pick on their turn' : '<b style="color:#f87171">CLOSED</b> &ndash; links say &ldquo;Not open yet&rdquo;');
+    var html = '<div class="card"><div class="bar">' +
+        (LB.open ? '<button class="b-red" id="aClose">&#128274; Close it</button>' : '<button class="b-green" id="aOpen"' + (setUp ? '' : ' disabled') + '>&#128275; Open it for picking</button>') +
+        '<button class="b-blue" id="aRefresh">&#128260; ' + (setUp ? 'Refresh list' : 'Set up the list') + '</button>' +
+        '<button id="aSettings">&#9881;&#65039; Months &amp; blackout days</button>' +
+        '<button class="b-teal" id="aCsv"' + (setUp ? '' : ' disabled') + '>&#128202; Save for Excel</button>' +
+        '<button id="aExplain">&#128196; See what they see</button>' +
+        (setUp ? '<button class="b-red" id="aResetAll">&#9851;&#65039; Reset everything</button>' : '') + '</div>' +
+        '<div class="sub" style="margin-top:8px;">Months: <b>' + esc(monthsLabel()) + '</b> &middot; Blacked out: <b>' + (blackoutList().map(function (k) { return esc(blackoutName(k)) + ' ' + (parseKey(k).getMonth() + 1) + '/' + parseKey(k).getDate(); }).join(', ') || 'none') + '</b> &middot; Contract: <b>' + (c.target || 152) + ' days</b></div>';
+    if (setUp) {
+        html += '<div class="progress" style="margin-top:10px;">' + GROUPS.map(function (g) {
+            var list = people(g.p), done = list.filter(isDone).length, now = upNow(g.p);
+            return '<div>' + g.t + ': <b>' + done + ' of ' + list.length + '</b> picked' + (now ? ' &middot; up now: <b>#' + now.nbr + ' ' + esc(now.name) + '</b>' : list.length ? ' &middot; <b>all done &#9989;</b>' : '') + '</div>';
+        }).join('') + '</div>';
+    }
+    html += '</div>';
+    if (setUp) {
+        var diff = listChanges();
+        if (diff.length) html += '<div class="status err"><b>&#9888;&#65039; The bid has changed since the list was set up:</b><ul style="margin:6px 0;">' +
+            diff.map(function (d) { return '<li>' + d + '</li>'; }).join('') + '</ul>Click <b>Refresh list</b> to fix it. Everyone else keeps their link and their pick. Until then, the bid app ignores any day off on a line the person no longer holds.</div>';
+    }
+    if (!setUp) {
+        var cand = candidates();
+        html += '<div class="card">Click <b>Set up the list</b> to lock in everyone holding a line over ' + (c.target || 152) + ' days and make their private links. Found right now: ' +
+            GROUPS.map(function (g) { return '<b>' + cand.filter(function (x) { return x.prefix === g.p && !x.left; }).length + ' ' + g.t + 's</b>'; }).join(' and ') + '.</div>';
+    }
+    GROUPS.forEach(function (g) {
+        var list = people(g.p), now = upNow(g.p);
+        if (!list.length) return;
+        html += '<h2>' + g.t + 's (' + list.length + ')</h2><div class="card" style="overflow:auto;"><table><tr><th>#</th><th>Name</th><th>Line</th><th>Days</th><th>Status</th><th>Day off</th><th></th></tr>' +
+            list.map(function (p) {
+                var mine = picksOf(p.key), done = isDone(p), isNow = now && now.key === p.key, pk = LB.picks && LB.picks[p.key];
+                var stt = done ? '<span class="pill p-done">picked</span>' : isNow ? '<span class="pill p-now">up now</span>' : '<span class="pill p-wait">waiting</span>';
+                return '<tr class="' + (isNow ? 'now' : '') + '"><td>' + p.nbr + '</td><td>' + esc(p.name) + (p.back ? ' <span class="pill p-left" title="Their pick was changed, so they pick after everyone else">back of line</span>' : '') + '</td><td>' + esc(lineNum(p.line)) + '</td><td>' + (cfg().target + p.extra) + '</td><td>' + stt + '</td><td>' +
+                    (mine.length ? mine.map(nice).join(', ') + (pk && pk.by === 'admin' ? ' <span class="sub">(set by you)</span>' : '') : '&mdash;') + '</td><td><div class="row-actions">' +
+                    '<button class="b-blue" data-start="' + p.key + '">&#128203; Start text</button>' +
+                    '<button class="b-amber" data-up="' + p.key + '">&#128203; You&rsquo;re up</button>' +
+                    (mine.length ? '<button class="b-red" data-clear="' + p.key + '" title="Takes their day away and sends them to the back of the line">Change &rarr; back of line</button>'
+                                 : '<button data-set="' + p.key + '" title="Enter their day for them">Set</button>') +
+                    '<button data-reset="' + p.key + '" title="Clear this person and everyone below them in ' + g.t + ' seniority">Reset from here</button>' +
+                    '</div></td></tr>';
+            }).join('') + '</table></div>';
+    });
+    // Lines that are over but left out (or not held)
+    var left = Object.keys(LB.excluded || {}).filter(function (l) { return LB.excluded[l]; });
+    var cand2 = candidates();
+    html += '<h2>Leave a line out</h2><div class="card"><div class="sub">Lines over ' + (c.target || 152) + ' days held by someone. Untick a line to leave it out of the balance (then click Refresh list). Lines nobody holds (like a vacant spot) are never included.</div><div class="bar" style="margin-top:8px;">' +
+        cand2.map(function (x) { return '<label style="font-size:12px;"><input type="checkbox" data-incl="' + esc(x.line) + '"' + (x.left ? '' : ' checked') + '> L' + esc(lineNum(x.line)) + ' ' + typeOf(x.prefix) + ' (' + esc(x.name) + ')</label>'; }).join('') + '</div></div>';
+    // Overview calendar
+    if (setUp) {
+        html += '<h2>Who is off each day</h2><div class="legend"><span style="--c:#fde68a">SSOM</span><span style="--c:#a5f3fc">SOM</span><span style="--c:#7f1d1d">Blacked out</span></div><div class="overview">' + monthBlocks(function (k, d) {
+            if (blackoutList().indexOf(k) !== -1) return '<div class="day black"><span class="n">' + d + '</span><span class="t">' + esc(blackoutName(k)) + '</span></div>';
+            var s = takenBy('g1', k, null), o = takenBy('g2', k, null);
+            return '<div class="day' + (s || o ? ' taken' : '') + '"><span class="n">' + d + '</span>' + (s ? '<span class="t ov-s">' + esc(s.name) + '</span>' : '') + (o ? '<span class="t ov-o">' + esc(o.name) + '</span>' : '') + '</div>';
+        }) + '</div>';
+    }
+    html += '<div id="explainBox" class="hidden">' + explainHTML() + '</div>';
+    app.innerHTML = html;
+    wireAdmin();
+}
+
+function wireAdmin() {
+    var $ = function (id) { return document.getElementById(id); };
+    if ($('aOpen')) $('aOpen').onclick = async function () {
+        if (!confirm('Open the Leap Year Balance for picking?\n\nPeople can then pick on their turn using their link.')) return;
+        await putJSON(sub(path('leapBalance'), 'open'), true); await putJSON(sub(path('leapBalance'), 'openedAt'), new Date().toISOString());
+        await loadAll(); render(); toast('Open for picking');
+    };
+    if ($('aClose')) $('aClose').onclick = async function () {
+        if (!confirm('Close the Leap Year Balance? Nobody can pick until you open it again. Picks already made stay.')) return;
+        await putJSON(sub(path('leapBalance'), 'open'), false); await loadAll(); render();
+    };
+    $('aRefresh').onclick = refreshList;
+    $('aSettings').onclick = showSettings;
+    if ($('aCsv')) $('aCsv').onclick = saveCsv;
+    $('aExplain').onclick = function () { $('explainBox').classList.toggle('hidden'); };
+    document.querySelectorAll('[data-start]').forEach(function (b) { b.onclick = function () { showText(b.getAttribute('data-start'), 'start'); }; });
+    document.querySelectorAll('[data-up]').forEach(function (b) { b.onclick = function () { showText(b.getAttribute('data-up'), 'up'); }; });
+    document.querySelectorAll('[data-set]').forEach(function (b) { b.onclick = function () { adminSet(b.getAttribute('data-set')); }; });
+    document.querySelectorAll('[data-clear]').forEach(function (b) {
+        b.onclick = async function () {
+            var k = b.getAttribute('data-clear'), p = LB.people[k], d = picksOf(k).map(nice).join(', ');
+            if (!confirm('Change the day off for ' + p.name + '?\n\nTheir day (' + d + ') opens up again, and they go to the BACK OF THE LINE: they pick again only after everyone else in their group has picked.\n\nNobody else' + String.fromCharCode(39) + 's day changes.')) return;
+            await delJSON(sub(path('leapBalance'), 'picks/' + k));
+            await putJSON(sub(path('leapBalance'), 'people/' + k + '/back'), new Date().toISOString());
+            await loadAll(); render(); toast(p.name + ' is now at the back of the line');
+        };
+    });
+    document.querySelectorAll('[data-reset]').forEach(function (b) {
+        b.onclick = function () { resetFrom(b.getAttribute('data-reset')); };
+    });
+    if ($('aResetAll')) $('aResetAll').onclick = function () { resetFrom(null); };
+    document.querySelectorAll('[data-incl]').forEach(function (cb) {
+        cb.onchange = async function () {
+            var line = cb.getAttribute('data-incl');
+            await putJSON(sub(path('leapBalance'), 'excluded/' + line.replace(/[.#$\[\]\/]/g, '_')), cb.checked ? null : true);
+            await loadAll(); render(); toast(cb.checked ? 'Line ' + lineNum(line) + ' included. Click Refresh list.' : 'Line ' + lineNum(line) + ' left out. Click Refresh list.');
+        };
+    });
+}
+
+function downloadBackup(tag) {
+    var stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ bidYear: Y, savedAt: new Date().toISOString(), leapBalance: LB }, null, 1)], { type: 'application/json' }));
+    a.download = 'leap_balance_backup_' + Y + '_' + tag + '_' + stamp + '.json';
+    document.body.appendChild(a); a.click(); setTimeout(function () { a.remove(); }, 1000);
+}
+
+// Reset picks: one person and everyone below them in that group (key), or everything (null).
+// Always closes the balance; a backup file downloads first.
+async function resetFrom(key) {
+    var target = [];
+    if (key) {
+        var me = LB.people[key], prefix = key.split('-')[0];
+        target = Object.keys(LB.people).filter(function (k) { return k.split('-')[0] === prefix && LB.people[k].nbr >= me.nbr; });
+    } else target = Object.keys(LB.people || {});
+    var withPicks = target.filter(function (k) { return picksOf(k).length; });
+    var msg = key ? 'Reset ' + typeOf(key.split('-')[0]) + ' picks from #' + LB.people[key].nbr + ' ' + LB.people[key].name + ' on down?\n\n' + withPicks.length + ' pick(s) will be cleared. Everyone above keeps their day.'
+                  : 'Reset EVERYTHING?\n\nAll ' + withPicks.length + ' pick(s) will be cleared. Everyone keeps their same link, so you do not have to resend the start texts.';
+    if (!confirm(msg + '\n\nThe balance will be CLOSED until you open it again. A backup file downloads first.')) return;
+    downloadBackup(key ? 'reset-' + key : 'reset-all');
+    for (var i = 0; i < target.length; i++) {
+        if (LB.picks && LB.picks[target[i]]) await delJSON(sub(path('leapBalance'), 'picks/' + target[i]));
+        if (LB.people[target[i]].back) await delJSON(sub(path('leapBalance'), 'people/' + target[i] + '/back'));
+    }
+    await putJSON(sub(path('leapBalance'), 'open'), false);
+    await loadAll(); render(); toast('Reset done. The balance is closed until you open it again.');
+}
+
+// What changed in the bid since the list was locked in
+function listChanges() {
+    var out = [], cand = candidates().filter(function (x) { return !x.left; }), byKey = {};
+    cand.forEach(function (x) { byKey[x.key] = x; });
+    Object.keys(LB.people || {}).forEach(function (k) {
+        var p = LB.people[k], c = byKey[k];
+        if (!c) out.push('#' + p.nbr + ' ' + esc(p.name) + ' no longer holds a ' + ((cfg().target || 152) + 1) + '-day line (had Line ' + esc(lineNum(p.line)) + ')' + (picksOf(k).length ? ' &ndash; their pick will be removed' : ''));
+        else if (c.line !== p.line) out.push('#' + p.nbr + ' ' + esc(p.name) + ' moved from Line ' + esc(lineNum(p.line)) + ' to Line ' + esc(lineNum(c.line)) + (picksOf(k).length ? ' &ndash; their pick will be removed and they pick again' : ''));
+    });
+    cand.forEach(function (x) { if (!LB.people[x.key]) out.push('New: #' + x.nbr + ' ' + esc(x.name) + ' (Line ' + esc(lineNum(x.line)) + ', ' + typeOf(x.prefix) + ')'); });
+    return out;
+}
+
+// Lock in the list from the bid; keep everyone's code and picks; new people get a new code
+async function refreshList() {
+    var cand = candidates().filter(function (x) { return !x.left; });
+    var cur = LB.people || {}, salt = LB.salt || newCode() + newCode();
+    var nextPeople = {}, nextCodes = Object.assign({}, CODES), added = [], removed = [];
+    for (var i = 0; i < cand.length; i++) {
+        var x = cand[i], old = cur[x.key], code = (old && old.line === x.line && CODES[x.key]) ? CODES[x.key] : newCode();
+        if (!old || old.line !== x.line) added.push(x.name);
+        nextCodes[x.key] = code;
+        nextPeople[x.key] = { name: x.name, nbr: x.nbr, line: x.line, extra: x.extra, hash: await sha(salt + ':' + code) };
+        if (old && old.line === x.line && old.back) nextPeople[x.key].back = old.back;
+    }
+    Object.keys(cur).forEach(function (k) { if (!nextPeople[k]) { removed.push(cur[k].name + (picksOf(k).length ? ' (HAS A PICK)' : '')); delete nextCodes[k]; } });
+    var msg = (Object.keys(cur).length ? 'Refresh the list from the bid?' : 'Set up the list from the bid?') + '\n\n' +
+        GROUPS.map(function (g) { return g.t + ': ' + cand.filter(function (x) { return x.prefix === g.p; }).length; }).join('   ') +
+        (added.length ? '\n\nNew: ' + added.join(', ') : '') + (removed.length ? '\n\nTaken off: ' + removed.join(', ') : '') +
+        '\n\nEveryone already on the list keeps their link and their pick (unless their line changed).';
+    if (!confirm(msg)) return;
+    var keepPicks = {};
+    Object.keys(LB.picks || {}).forEach(function (k) { if (nextPeople[k] && cur[k] && cur[k].line === nextPeople[k].line) keepPicks[k] = LB.picks[k]; });
+    var dropped = Object.keys(LB.picks || {}).filter(function (k) { return !keepPicks[k]; }).length;
+    if (dropped) downloadBackup('refresh');
+    await putJSON(path('leapBalanceCodes'), nextCodes);
+    await putJSON(path('leapBalance'), Object.assign({}, LB, { salt: salt, people: nextPeople, picks: keepPicks, config: cfg(), listAt: new Date().toISOString(), open: dropped ? false : !!LB.open }));
+    await loadAll(); render(); toast(dropped ? 'List saved. ' + dropped + ' pick(s) removed, so the balance is CLOSED until you open it again.' : 'List saved');
+}
+
+function showText(key, kind) {
+    var p = Object.assign({ key: key }, LB.people[key]), code = CODES[key];
+    if (!code) { toast('No link for this person yet. Click Refresh list.', true); return; }
+    var txt = kind === 'start' ? startText(p, code) : upText(p, code);
+    var bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = '<div class="modal"><h3>' + (kind === 'start' ? '&#128241; Start text' : '&#128241; &ldquo;You&rsquo;re up&rdquo; text') + ' &ndash; ' + esc(p.name) + '</h3><textarea id="tTxt">' + esc(txt) + '</textarea>' +
+        '<div class="sub" style="margin:6px 0;">Send it to this person only. The link has their private code.</div>' +
+        '<div class="bar" style="justify-content:flex-end;"><button id="tClose">Close</button><button class="b-green" id="tCopy">&#128203; Copy</button></div></div>';
+    document.body.appendChild(bg);
+    bg.querySelector('#tClose').onclick = function () { bg.remove(); };
+    bg.querySelector('#tCopy').onclick = async function () {
+        var ta = bg.querySelector('#tTxt');
+        try { await navigator.clipboard.writeText(ta.value); } catch (e) { ta.select(); document.execCommand('copy'); }
+        toast('Copied'); bg.remove();
+    };
+}
+
+function adminSet(key) {
+    var p = Object.assign({ key: key }, LB.people[key]), prefix = key.split('-')[0], mine = picksOf(key);
+    var opts = datesInRange().filter(function (k) { return isWork(p.line, k); }).map(function (k) {
+        var t = takenBy(prefix, k, key), bl = blackoutList().indexOf(k) !== -1;
+        return '<option value="' + k + '"' + (mine.indexOf(k) !== -1 ? ' selected' : '') + '>' + nice(k) + (t ? '  (taken: ' + esc(t.name) + ')' : '') + (bl ? '  (blacked out)' : '') + '</option>';
+    }).join('');
+    var bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = '<div class="modal"><h3>Set the day off &ndash; ' + esc(p.name) + '</h3><div class="sub">Line ' + esc(lineNum(p.line)) + ' work days only. ' + (p.extra > 1 ? 'Hold Ctrl to pick ' + p.extra + ' days.' : '') + '</div>' +
+        '<select id="sDay" ' + (p.extra > 1 ? 'multiple size="10"' : '') + ' style="width:100%;margin:10px 0;">' + (p.extra > 1 ? '' : '<option value="">&mdash; pick a day &mdash;</option>') + opts + '</select>' +
+        '<div class="bar" style="justify-content:flex-end;"><button id="sClose">Cancel</button><button class="b-green" id="sSave">Save</button></div></div>';
+    document.body.appendChild(bg);
+    bg.querySelector('#sClose').onclick = function () { bg.remove(); };
+    bg.querySelector('#sSave').onclick = async function () {
+        var days = Array.from(bg.querySelector('#sDay').selectedOptions).map(function (o) { return o.value; }).filter(Boolean);
+        if (!days.length) { toast('Pick a day', true); return; }
+        var clash = days.map(function (k) { return takenBy(prefix, k, key); }).filter(Boolean);
+        if (clash.length && !confirm('That day is already taken by ' + clash[0].name + '. Save anyway? (Two ' + typeOf(prefix) + 's would be off that day.)')) return;
+        await putJSON(sub(path('leapBalance'), 'picks/' + key), { days: days, by: 'admin', at: new Date().toISOString() });
+        bg.remove(); await loadAll(); render(); toast('Saved for ' + p.name);
+    };
+}
+
+function showSettings() {
+    var c = cfg();
+    var bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    var toISO = function (k) { var d = parseKey(k); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+    bg.innerHTML = '<div class="modal"><h3>&#9881;&#65039; Months &amp; blackout days</h3>' +
+        '<div class="bar">From <input type="date" id="cFrom" value="' + toISO(c.from) + '"> to <input type="date" id="cTo" value="' + toISO(c.to) + '"></div>' +
+        '<div style="margin-top:10px;">Blacked-out days (one per line, like <i>' + toISO(c.blackout[0] || c.from) + ' New Year' + String.fromCharCode(39) + 's Day</i>):</div>' +
+        '<textarea id="cBl" style="height:90px;">' + (c.blackout || []).map(function (k) { return toISO(k) + ' ' + ((c.blackoutNames || {})[k] || ''); }).join('\n') + '</textarea>' +
+        '<div class="bar" style="margin-top:8px;">Contract work days: <input type="text" id="cT" value="' + (c.target || 152) + '" style="width:60px;"></div>' +
+        '<div class="bar" style="justify-content:flex-end;margin-top:12px;"><button id="cClose">Cancel</button><button class="b-green" id="cSave">Save</button></div></div>';
+    document.body.appendChild(bg);
+    bg.querySelector('#cClose').onclick = function () { bg.remove(); };
+    bg.querySelector('#cSave').onclick = async function () {
+        var fromISO = function (v) { var p = v.split('-'); return +p[0] + '-' + (+p[1]) + '-' + (+p[2]); };
+        var bl = [], names = {};
+        bg.querySelector('#cBl').value.split('\n').forEach(function (line) {
+            var m = line.trim().match(/^(\d{4}-\d{1,2}-\d{1,2})\s*(.*)$/);
+            if (m) { var k = fromISO(m[1]); bl.push(k); if (m[2]) names[k] = m[2]; }
+        });
+        var nc = { from: fromISO(bg.querySelector('#cFrom').value), to: fromISO(bg.querySelector('#cTo').value), blackout: bl, blackoutNames: names, target: parseInt(bg.querySelector('#cT').value, 10) || 152 };
+        if (parseKey(nc.to) < parseKey(nc.from)) { toast('The end date is before the start date', true); return; }
+        await putJSON(sub(path('leapBalance'), 'config'), nc);
+        bg.remove(); await loadAll(); render(); toast('Saved');
+    };
+}
+
+function saveCsv() {
+    var q = function (v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    var rows = [['Group', 'Seniority #', 'Name', 'Line', 'Work days', 'Day(s) off', 'Set by', 'When']];
+    GROUPS.forEach(function (g) {
+        people(g.p).forEach(function (p) {
+            var pk = LB.picks && LB.picks[p.key];
+            rows.push([g.t, p.nbr, p.name, lineNum(p.line), (cfg().target || 152) + p.extra, picksOf(p.key).map(nice).join('; '), pk ? (pk.by === 'admin' ? 'Chris' : 'self') : '', pk ? new Date(pk.at).toLocaleString() : '']);
+        });
+    });
+    var csv = '\ufeff' + rows.map(function (r) { return r.map(q).join(','); }).join('\r\n');
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    a.download = 'Leap_Year_Balance_' + Y + '-' + (Y + 1) + '.csv';
+    document.body.appendChild(a); a.click(); setTimeout(function () { a.remove(); }, 1000);
+}
+
+// ---------- admin login (same as the other admin pages) ----------
+function renderLogin() {
+    document.getElementById('subLbl').textContent = '';
+    document.getElementById('app').innerHTML = '<div class="card" style="max-width:380px;"><h3 style="margin-top:0;">Admin login</h3>' +
+        '<div class="sub">People picking their day use the private link in their text.</div>' +
+        '<div class="bar" style="margin-top:10px;"><input type="password" id="pw" placeholder="Admin password" style="flex:1;"><button class="b-green" id="pwGo">Log in</button></div><div id="pwErr" class="sub" style="margin-top:6px;"></div></div>';
+    var go = async function () {
+        var e = document.getElementById('pwErr'); e.textContent = 'Checking...';
+        try {
+            await firebase.auth().signInWithEmailAndPassword('chris.delta.occ@gmail.com', document.getElementById('pw').value);
+            sessionStorage.setItem('polish_bid_admin', 'true'); isAdmin = true;
+            await loadAll(); render();
+        } catch (er) { e.textContent = 'Incorrect password'; e.style.color = '#f87171'; }
+    };
+    document.getElementById('pwGo').onclick = go;
+    document.getElementById('pw').onkeydown = function (ev) { if (ev.key === 'Enter') go(); };
+}
+
+function render() {
+    if (myCode) return renderPerson();
+    if (isAdmin) return renderAdmin();
+    renderLogin();
+}
+
+boot().catch(function (e) { console.error(e); document.getElementById('app').innerHTML = '<div class="status err">Could not load: ' + esc(e.message) + '</div>'; });
+</script>
+</body>
+</html>
